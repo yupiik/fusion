@@ -18,4 +18,5 @@ Fusion provides a lightweight in-cluster Kubernetes client (implementing `java.n
 == Modules
 
 * xref:kubernetes-client.adoc[Kubernetes client] - a light client configured for in-cluster connections, with token, certificates and `kubeconfig` support.
+* xref:socks5-bridge.adoc[SOCKS5 bridge] - a standalone Java 17 loopback HTTP-to-SOCKS5 bridge, also used for kubeconfig SOCKS5 proxies.
 * xref:kubernetes-operator.adoc[Kubernetes operator base] - watch/reconcile runtime, `Operator` and `BulkingOperator` SPI, CRD generation.

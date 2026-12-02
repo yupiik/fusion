@@ -76,19 +76,36 @@ Trailing slashes are removed from endpoint paths.
 The kubeconfig `insecure-skip-tls-verify` flag accepts both booleans and strings.
 An explicit `setSkipTls(true)` takes precedence over a missing or false kubeconfig flag; otherwise the selected cluster's flag applies.
 
-The selected cluster's `proxy-url`, when nonblank, configures an HTTP proxy for both HTTP and HTTPS API requests (HTTPS uses CONNECT).
-For example, set `proxy-url: http://proxy.example.com:3128` alongside the cluster's `server`; an omitted proxy port defaults to `80`.
+The selected cluster's `proxy-url`, when nonblank, configures an HTTP or SOCKS5 proxy for API requests.
+For example, set `proxy-url: http://proxy.example.com:3128` or `proxy-url: socks5://proxy.example.com:1080` alongside the cluster's `server`.
+An omitted proxy port defaults to `80` for HTTP or `1080` for SOCKS5.
 The proxy is applied before `clientCustomizer`, so the customizer can override it, while a supplied `HttpClient` is left unchanged.
 Without a kubeconfig proxy, the JDK client's normal proxy behavior is preserved.
-Invalid proxy URLs, HTTPS or SOCKS proxy schemes, and non-root paths, queries or fragments are rejected when Fusion creates the client.
+Invalid proxy URLs, unsupported schemes (including `https` and `socks4`), and non-root paths, queries or fragments are rejected when Fusion creates the client.
 
+==== SOCKS5 proxy
+
+For `socks5://`, Fusion uses the standalone xref:socks5-bridge.adoc[SOCKS5 bridge]: a lazy loopback HTTP proxy forwarding through SOCKS5 TCP CONNECT with remote destination DNS resolution.
+No-authentication and username/password authentication are supported, for example `proxy-url: socks5://user:password@proxy.example.com:1080`.
+Username and password components are percent-decoded, while literal `+` characters remain unchanged.
+SOCKS5 credentials are used only for the SOCKS5 handshake, never in HTTP headers, so Kubernetes bearer authentication remains separate.
+Closing the Kubernetes client closes its owned bridge; a supplied `HttpClient` is not reconfigured.
+The bridge is intended for HTTP/HTTPS and WS/WSS traffic, without promising reuse of plain HTTP proxy connections after a response.
+
+IMPORTANT: The bridge's loopback listener assumes trusted local processes; SOCKS5 username/password authentication is cleartext on the connection to the proxy, so use a trusted network or separately secured transport.
+
+==== HTTP proxy authentication
+
+HTTP proxies handle both HTTP and HTTPS API requests (HTTPS uses CONNECT).
 Proxy credentials can be included in the URL, for example `http://user:password@proxy.example.com:3128`.
 Username and password components are percent-decoded, while literal `+` characters remain unchanged; omit the password or leave it empty to use an empty password.
-Fusion sends these credentials preemptively in `Proxy-Authorization` while the kubeconfig proxy selector is active, without installing a JDK `Authenticator`, so Kubernetes bearer authentication is preserved on JDK 21.
-Replacing the proxy selector in `clientCustomizer` disables automatic kubeconfig proxy credentials, as does installing a custom `Authenticator`; an explicitly supplied `Proxy-Authorization` header is preserved.
+Fusion sends these HTTP proxy credentials preemptively in `Proxy-Authorization` while the kubeconfig proxy selector is active, without installing a JDK `Authenticator`, so Kubernetes bearer authentication is preserved on JDK 21.
+Replacing the proxy selector in `clientCustomizer` disables automatic HTTP kubeconfig proxy credentials, as does installing a custom `Authenticator`; an explicitly supplied `Proxy-Authorization` header is preserved.
 Credentials are for the configured proxy, not for origin-server authentication.
 NOTE: A custom JDK `Authenticator` can suppress an explicit origin `Authorization` header on JDK 21; kubeconfig proxy authentication avoids this limitation by not installing one.
-Proxy authentication follows the JDK's authentication policy; Fusion does not change global JVM authentication settings.
-IMPORTANT: The JDK disables Basic proxy authentication for HTTPS CONNECT by default; if your proxy requires it, explicitly enable it at JVM startup with `-Djdk.http.auth.tunneling.disabledSchemes=` after evaluating the security implications.
+HTTP proxy authentication follows the JDK's authentication policy; Fusion does not change global JVM authentication settings.
+IMPORTANT: The JDK disables Basic proxy authentication for HTTPS CONNECT by default; if your HTTP proxy requires it, explicitly enable it at JVM startup with `-Djdk.http.auth.tunneling.disabledSchemes=` after evaluating the security implications.
+
+=== Exec credentials
 
 Exec credential configurations without `apiVersion` are accepted and use the existing `client.authentication.k8s.io/v1` exec request format.

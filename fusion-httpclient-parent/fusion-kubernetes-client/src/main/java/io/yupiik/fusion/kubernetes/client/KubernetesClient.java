@@ -19,6 +19,7 @@ import io.yupiik.fusion.json.JsonMapper;
 import io.yupiik.fusion.json.internal.JsonMapperImpl;
 import io.yupiik.fusion.kubernetes.client.internal.LightYamlParser;
 import io.yupiik.fusion.kubernetes.client.internal.PrivateKeyReader;
+import io.yupiik.fusion.socks5.bridge.api.Socks5Bridge;
 
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
@@ -95,6 +96,7 @@ public class KubernetesClient extends HttpClient implements AutoCloseable {
     private volatile Instant lastRefresh;
     private volatile String authorization;
     private JsonMapper jsonMapper;
+    private AutoCloseable socks5Bridge;
 
     public KubernetesClient(final KubernetesClientConfiguration originalConfiguration) {
         final var configuration = new KubernetesClientConfiguration()
@@ -109,27 +111,37 @@ public class KubernetesClient extends HttpClient implements AutoCloseable {
                 .setPrivateKeyCertificate(originalConfiguration.getPrivateKeyCertificate())
                 .setSkipTls(originalConfiguration.isSkipTls())
                 .setKubeconfig(originalConfiguration.getKubeconfig());
-        final var ns = fillFromKubeConfig(configuration);
-        this.base = normalizeEndpoint(configuration.getMaster());
-        this.delegate = ofNullable(configuration.getClient())
-                .orElseGet(() -> ofNullable(configuration.getClientWrapper()).orElseGet(Function::identity).apply(createClient(configuration)));
+        try {
+            final var ns = fillFromKubeConfig(configuration);
+            this.base = normalizeEndpoint(configuration.getMaster());
+            this.delegate = ofNullable(configuration.getClient())
+                    .orElseGet(() -> ofNullable(configuration.getClientWrapper()).orElseGet(Function::identity).apply(createClient(configuration)));
 
-        this.tokenEvaluator = configuration.getTokenEvaluator();
-        this.token = this.tokenEvaluator != null || configuration.getToken() == null || "none".equals(configuration.getToken()) ? null : Paths.get(configuration.getToken());
+            this.tokenEvaluator = configuration.getTokenEvaluator();
+            this.token = this.tokenEvaluator != null || configuration.getToken() == null || "none".equals(configuration.getToken()) ? null : Paths.get(configuration.getToken());
 
-        if (ns != null) {
-            this.namespace = of(ns);
-        } else {
-            final var namespaceFile = Paths.get("/var/run/secrets/kubernetes.io/serviceaccount/namespace");
-            if (Files.exists(namespaceFile)) {
-                try {
-                    this.namespace = of(Files.readString(namespaceFile, StandardCharsets.UTF_8).strip());
-                } catch (final IOException e) {
-                    throw new IllegalStateException(e);
-                }
+            if (ns != null) {
+                this.namespace = of(ns);
             } else {
-                this.namespace = empty();
+                final var namespaceFile = Paths.get("/var/run/secrets/kubernetes.io/serviceaccount/namespace");
+                if (Files.exists(namespaceFile)) {
+                    try {
+                        this.namespace = of(Files.readString(namespaceFile, StandardCharsets.UTF_8).strip());
+                    } catch (final IOException e) {
+                        throw new IllegalStateException(e);
+                    }
+                } else {
+                    this.namespace = empty();
+                }
             }
+        } catch (final RuntimeException | Error failure) {
+            // A customizer can use the lazy selector before failing, so construction must release it too.
+            try {
+                closeResources();
+            } catch (final RuntimeException | Error cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
         }
     }
 
@@ -169,11 +181,21 @@ public class KubernetesClient extends HttpClient implements AutoCloseable {
             // Do not include the URL, which can contain credentials, in the exception.
             throw new IllegalArgumentException("Invalid kubeconfig proxy-url");
         }
+        if ("socks5".equalsIgnoreCase(proxy.getScheme())) {
+            try {
+                final var bridge = new Socks5Bridge(proxy);
+                socks5Bridge = bridge;
+                builder.proxy(bridge.proxySelector());
+            } catch (final IllegalArgumentException e) {
+                throw new IllegalArgumentException("Invalid kubeconfig proxy-url: expected a valid SOCKS5 proxy URL");
+            }
+            return;
+        }
         if (!"http".equalsIgnoreCase(proxy.getScheme()) || proxy.getHost() == null ||
                 proxy.getPort() == 0 || proxy.getPort() > 65535 ||
                 proxy.getRawQuery() != null || proxy.getRawFragment() != null ||
                 !(proxy.getRawPath().isEmpty() || "/".equals(proxy.getRawPath()))) {
-            throw new IllegalArgumentException("Invalid kubeconfig proxy-url: expected an HTTP proxy URL without query, fragment or path");
+            throw new IllegalArgumentException("Invalid kubeconfig proxy-url: expected an HTTP or SOCKS5 proxy URL without query, fragment or path");
         }
         final var host = proxy.getHost().startsWith("[") ? proxy.getHost().substring(1, proxy.getHost().length() - 1) : proxy.getHost();
         final var port = proxy.getPort() < 0 ? 80 : proxy.getPort();
@@ -335,8 +357,24 @@ public class KubernetesClient extends HttpClient implements AutoCloseable {
 
     @Override
     public void close() {
-        if (jsonMapper != null) {
-            jsonMapper.close();
+        closeResources();
+    }
+
+    private void closeResources() {
+        try {
+            if (jsonMapper != null) {
+                jsonMapper.close();
+            }
+        } finally {
+            if (socks5Bridge != null) {
+                try {
+                    socks5Bridge.close();
+                } catch (final RuntimeException e) {
+                    throw e;
+                } catch (final Exception e) {
+                    throw new IllegalStateException("Unable to close kubeconfig proxy", e);
+                }
+            }
         }
     }
 

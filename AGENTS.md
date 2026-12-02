@@ -48,6 +48,7 @@ Each module has its own `AGENTS.md` with entry points and module specific rules.
 | [fusion-cli](fusion-cli/AGENTS.md) | Command line application support with compile time generated commands. |
 | [fusion-httpclient-parent](fusion-httpclient-parent/AGENTS.md) | Parent of the Fusion HTTP client extensions. |
 | [fusion-httpclient](fusion-httpclient-parent/fusion-httpclient/AGENTS.md) | Extended java.net.http client: routing, throttling, retries, logging listeners. |
+| [fusion-socks5-bridge](fusion-httpclient-parent/fusion-socks5-bridge/AGENTS.md) | Dependency-free Java 17 loopback HTTP to SOCKS5 bridge. |
 | [fusion-kubernetes-client](fusion-httpclient-parent/fusion-kubernetes-client/AGENTS.md) | Lightweight Kubernetes client based on the JDK HTTP client (in-cluster and kubeconfig support). |
 | [fusion-tracing](fusion-tracing/AGENTS.md) | Zipkin oriented tracing for the Fusion HTTP server and clients. |
 | [fusion-persistence](fusion-persistence/AGENTS.md) | Lightweight reflectionless JDBC persistence with compile time generated entity models. |
@@ -57,6 +58,11 @@ Each module has its own `AGENTS.md` with entry points and module specific rules.
 | [fusion-kubernetes-operator-base](fusion-kubernetes-operator-base/AGENTS.md) | Base to build Kubernetes operators with Fusion (watch/reconcile runtime, CRD support). |
 | [fusion-ai-skills](fusion-ai-skills/AGENTS.md) | Installable AI coding agent skills (opencode, Claude) for Fusion, distributed as a self-contained CLI. |
 | [fusion-build-internal](fusion-build-internal/AGENTS.md) | Internal build tooling keeping repository agent files (AGENTS.md/CLAUDE.md) in sync. Never published. |
+
+The `fusion-httpclient-parent` children include `fusion-httpclient`, `fusion-kubernetes-client`, and
+the standalone [fusion-socks5-bridge](fusion-httpclient-parent/fusion-socks5-bridge/AGENTS.md).
+The bridge exposes `io.yupiik.fusion.socks5.bridge.api.Socks5Bridge`, targets Java 17 with no third-party
+runtime dependencies, and supplies the Kubernetes client's kubeconfig SOCKS5 proxy support.
 
 How consumers use Fusion (the "triad"): applications depend on `fusion-build-api` + `fusion-processor`
 in `provided` scope (compile time only) and `fusion-api` in `compile` scope (runtime). Opt-in modules

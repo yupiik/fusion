@@ -31,6 +31,7 @@
 
   <modules>
     <module>fusion-httpclient</module>
+    <module>fusion-socks5-bridge</module>
     <module>fusion-kubernetes-client</module>
   </modules>
 </project>

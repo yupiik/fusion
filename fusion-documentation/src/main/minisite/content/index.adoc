@@ -42,6 +42,7 @@ Fusion is a full framework: at its core it is an Inversion-of-Control (IoC) cont
 * xref:json.adoc[JSON] - reflectionless records mapping, JSON-Pointer/Patch/diff, JSON Schema validation and Draft 2020-12 conversion
 * xref:http-server.adoc[HTTP server] - Apache Tomcat abstraction with `Endpoint`/`@HttpMatcher`, health checks and metrics
 * xref:http-client.adoc[HTTP client] - extended `java.net.http` client with listeners, routing, throttling and HAR/NDJSON replay
+* xref:socks5-bridge.adoc[SOCKS5 bridge] - standalone loopback HTTP-to-SOCKS5 proxy with remote DNS and optional username/password authentication
 * xref:jsonrpc.adoc[JSON-RPC] - JSON-RPC 2.0 over HTTP with OpenRPC discovery
 * xref:persistence.adoc[Persistence] - reflectionless JDBC entity mapping with multiple dialects
 * xref:kubernetes-client.adoc[Kubernetes client] - light in-cluster client
@@ -92,6 +93,7 @@ NOTE: pages not linked here are the reference documentation for a specific modul
 | `fusion-json` | xref:json.adoc[JSON] | Reflectionless records mapping, JSON-Pointer/Patch/diff, JSON Schema validation.
 | `fusion-http-server` | xref:http-server.adoc[HTTP Server] | Apache Tomcat abstraction, endpoints, health/metrics monitoring. Aggregates `fusion-http-server-api`, `fusion-http-server-observability` and `fusion-http-server-tomcat`; a Tomcat-free `fusion-http-server-jre` (JDK `HttpServer`) is also available.
 | `fusion-httpclient` | xref:http-client.adoc[HTTP Client] | Extended `java.net.http` client with listeners, routing, throttling, capture/replay.
+| `fusion-socks5-bridge` | xref:socks5-bridge.adoc[SOCKS5 Bridge] | Standalone Java 17 HTTP-to-SOCKS5 bridge with no third-party runtime dependencies.
 | `fusion-jsonrpc` | xref:jsonrpc.adoc[JSON-RPC] | JSON-RPC 2.0 server with OpenRPC support.
 | `fusion-kubernetes-client` | xref:kubernetes-client.adoc[Kubernetes Client] | Lightweight in-cluster Kubernetes client.
 | `fusion-tracing` | xref:tracing.adoc[Tracing] | Zipkin/OpenTelemetry oriented tracing for server and client.

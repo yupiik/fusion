@@ -253,7 +253,8 @@ class KubeconfigProxyTest {
     @ValueSource(strings = {"yaml", "json"})
     void rejectsInvalidOrUnsupportedProxies(final String format, @TempDir final Path work) throws IOException {
         for (final var url : List.of("not a url", "localhost:8080", "http:///", "http://localhost:0",
-                "http://localhost:65536", "https://localhost:8443", "socks5://localhost:1080",
+                "http://localhost:65536", "https://localhost:8443", "socks4://localhost:1080",
+                "socks5://user:secret@localhost:65536", "socks5://localhost/path",
                 "http://user:secret%ZZ@localhost:8080", "http://user:secret@localhost:65536",
                 "http://localhost/path", "http://localhost?secret", "http://localhost/#secret")) {
             final var config = configuration(work, format, url);
