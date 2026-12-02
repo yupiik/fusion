@@ -31,6 +31,11 @@ Each module has its own `AGENTS.md` with entry points and module specific rules.
 {{#each modules}}| [{{{artifactId}}}]({{{path}}}/AGENTS.md) | {{{description}}} |
 {{/each}}
 
+The `fusion-httpclient-parent` children include `fusion-httpclient`, `fusion-kubernetes-client`, and
+the standalone [fusion-socks5-bridge](fusion-httpclient-parent/fusion-socks5-bridge/AGENTS.md).
+The bridge exposes `io.yupiik.fusion.socks5.bridge.api.Socks5Bridge`, targets Java 17 with no third-party
+runtime dependencies, and supplies the Kubernetes client's kubeconfig SOCKS5 proxy support.
+
 How consumers use Fusion (the "triad"): applications depend on `fusion-build-api` + `fusion-processor`
 in `provided` scope (compile time only) and `fusion-api` in `compile` scope (runtime). Opt-in modules
 (json, http-server, jsonrpc, cli, persistence, ...) are added as needed.

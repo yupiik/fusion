@@ -1,0 +1,107 @@
+= SOCKS5 bridge
+:minisite-nav-prev-link: integration.html
+:minisite-nav-prev-label: Cloud and Kubernetes
+:minisite-nav-next-link: kubernetes-client.html
+:minisite-nav-next-label: Kubernetes client
+
+[abstract]
+Use a SOCKS5 proxy with an HTTP client through a lazy, loopback-only HTTP proxy.
+
+== Dependency
+
+`fusion-socks5-bridge` is a standalone module under `fusion-httpclient-parent`.
+It requires Java 17 or later, has no third-party runtime dependencies, and can be used without the Fusion container or the Kubernetes client.
+
+[source,xml]
+----
+<dependency>
+  <groupId>io.yupiik.fusion</groupId>
+  <artifactId>fusion-socks5-bridge</artifactId>
+  <version>${fusion.version}</version>
+</dependency>
+----
+
+== Usage
+
+Create an `io.yupiik.fusion.socks5.bridge.api.Socks5Bridge` from a SOCKS5 URI and pass its `proxySelector()` to the HTTP client builder.
+The bridge lazily starts a local HTTP proxy bound to loopback and translates outbound connections into SOCKS5 TCP CONNECT requests.
+Destination hostnames are resolved by the SOCKS5 proxy rather than locally.
+
+[source,java]
+----
+import io.yupiik.fusion.socks5.bridge.api.Socks5Bridge;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+
+try (final var bridge = new Socks5Bridge(URI.create("socks5://proxy.example.com:1080"))) {
+    final var client = HttpClient.newBuilder()
+            .proxy(bridge.proxySelector())
+            .build();
+    final var response = client.send(
+            HttpRequest.newBuilder(URI.create("https://example.com/")).build(),
+            HttpResponse.BodyHandlers.ofString());
+    // Consume the response while the bridge is open.
+}
+----
+
+The SOCKS5 port defaults to `1080` when omitted.
+No-authentication and username/password authentication are supported; for the latter, use a URI such as `socks5://user:password@proxy.example.com:1080`.
+Credentials are used only in the SOCKS5 handshake and are never emitted as HTTP headers.
+
+The bridge is intended for HTTP and HTTPS requests as well as WebSocket traffic (`ws` and `wss`).
+HTTPS uses an HTTP CONNECT tunnel through the local proxy, preserving end-to-end TLS to the destination.
+Plain HTTP proxy connections are closed after each final response; the HTTP client opens another connection for subsequent requests.
+CONNECT tunnels and upgraded WebSocket connections remain open for streaming.
+The scope is SOCKS5 TCP CONNECT, not GSSAPI authentication, BIND, or UDP ASSOCIATE.
+
+== Limits and destination policy
+
+The default connection and HTTP-header deadline is 10 seconds, the shared connection inactivity timeout is 5 minutes, and at most 64 local client connections are admitted concurrently.
+Activity in either direction keeps a tunnel alive, so a quiet upload direction does not interrupt an active watch.
+The five-argument constructor accepts a proxy URI, connection timeout, inactivity timeout, maximum connection count, and a `BiPredicate<String, Integer>` destination policy.
+Timeouts must be positive whole milliseconds fitting an `int`, and the connection limit must be between 1 and 1024.
+The default policy permits all destinations.
+
+[source,java]
+----
+import java.time.Duration;
+
+try (final var bridge = new Socks5Bridge(
+        URI.create("socks5://proxy.example.com:1080"),
+        Duration.ofSeconds(10),
+        Duration.ofMinutes(10),
+        32,
+        (host, port) -> host.equals("api.example.com") && port == 443)) {
+    final var client = HttpClient.newBuilder().proxy(bridge.proxySelector()).build();
+    // Use the client while its bridge is open.
+}
+----
+
+The destination policy receives the textual hostname before SOCKS-side resolution and must be fast and thread-safe.
+It cannot enforce destination IP ranges or prevent DNS rebinding; enforce those restrictions on the SOCKS server.
+The HTTP parser rejects conflicting or duplicate content lengths and transfer encodings other than plain `chunked`.
+HTTP/2 prior knowledge is not supported on the local proxy connection; HTTP/2 within an HTTPS CONNECT tunnel remains end-to-end.
+
+Only the SOCKS proxy endpoint is resolved locally, through a shared lookup per bridge with a 30-second result cache and deadline-bounded waiting sessions.
+An outstanding JDK resolver call cannot be forcibly interrupted, but it does not retain the timed-out sessions or start additional resolver tasks for them.
+
+== Lifecycle and security
+
+`Socks5Bridge` implements `AutoCloseable`.
+Keep it open for the entire lifetime of requests, streams, and WebSockets using its selector, then close it to release the listener and owned connections.
+Closing an independently created HTTP client does not transfer ownership of a standalone bridge; the caller must close the bridge.
+
+IMPORTANT: The loopback listener is intended for trusted local processes; loopback binding is not an authentication boundary between local users or processes.
+
+WARNING: SOCKS5 username/password authentication is sent in cleartext on the connection to the SOCKS5 proxy.
+Use a trusted network or a separately secured transport to that proxy, and do not log credential-bearing URIs.
+Destination HTTPS protects application traffic, not the SOCKS5 authentication handshake.
+
+== Kubernetes integration
+
+The xref:kubernetes-client.adoc[Kubernetes client] automatically uses the bridge for the selected kubeconfig cluster's `socks5://` `proxy-url` when Fusion creates the underlying HTTP client.
+No explicit bridge construction is needed in that case, and closing the Kubernetes client closes its owned bridge.
+Consumers that use only direct connections or HTTP proxies can exclude the transitive `fusion-socks5-bridge` artifact; SOCKS5 configurations require it at runtime.
