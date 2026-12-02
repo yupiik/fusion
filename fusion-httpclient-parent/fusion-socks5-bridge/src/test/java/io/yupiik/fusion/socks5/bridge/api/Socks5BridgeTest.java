@@ -328,7 +328,8 @@ class Socks5BridgeTest {
     @Test
     void cancellationDuringHandshakeClosesSocksSocket() throws Exception {
         try (final var socks = new Socks5Fixture(null, Socks5Fixture.Reply.HOLD_GREETING);
-             final var bridge = new Socks5Bridge(socks.uri(null))) {
+             final var bridge = new Socks5Bridge(socks.uri(null), Duration.ofSeconds(30), Duration.ofMinutes(1),
+                     1, (host, port) -> true)) {
             final var response = client(bridge).sendAsync(request(URI.create("https://localhost:443/")),
                     HttpResponse.BodyHandlers.ofString());
             socks.greeting();
