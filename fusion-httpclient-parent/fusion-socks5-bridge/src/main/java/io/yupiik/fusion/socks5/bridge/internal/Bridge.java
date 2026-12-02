@@ -29,6 +29,7 @@ import java.net.ProxySelector;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketAddress;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.time.Duration;
 import java.util.HashSet;
@@ -200,7 +201,11 @@ public final class Bridge implements AutoCloseable {
             own(upstream);
             session.remote = upstream;
             session.phaseDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(connectTimeout);
-            endpoint.connect(upstream, request.target(), connectTimeout);
+            if (request.connect()) {
+                connectTunnel(session, input, upstream, request.target());
+            } else {
+                endpoint.connect(upstream, request.target(), connectTimeout);
+            }
             session.progress();
             session.phaseDeadline = 0;
             upstream.setSoTimeout(0); // Shared watchdog bounds reads AND writes, including half-closed streams.
@@ -277,6 +282,39 @@ public final class Bridge implements AutoCloseable {
             if (upstream != null) {
                 release(upstream);
             }
+        }
+    }
+
+    private void connectTunnel(final Session session, final BufferedInputStream input, final Socket remote,
+                               final Http.Target target) throws IOException {
+        // CONNECT clients wait for our response before sending TLS bytes. Observe their EOF
+        // while the other worker negotiates SOCKS, rather than retaining a cancelled tunnel
+        // until its handshake deadline. Preserve any optimistic tunnel data for the pump.
+        final var negotiation = workers.submit(() -> {
+            endpoint.connect(remote, target, connectTimeout);
+            return null;
+        });
+        try {
+            session.client.setSoTimeout(25);
+            while (!negotiation.isDone()) {
+                input.mark(1);
+                try {
+                    if (input.read() < 0) {
+                        throw new EOFException("CONNECT client disconnected during SOCKS negotiation");
+                    }
+                    input.reset();
+                    break;
+                } catch (final SocketTimeoutException waiting) {
+                    // Recheck negotiation completion without consuming tunnel bytes.
+                }
+            }
+            await(negotiation);
+        } finally {
+            if (!negotiation.isDone()) {
+                closeQuietly(remote);
+                negotiation.cancel(true);
+            }
+            session.client.setSoTimeout(0);
         }
     }
 

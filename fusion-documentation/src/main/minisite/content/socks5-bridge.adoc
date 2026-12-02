@@ -93,6 +93,8 @@ An outstanding JDK resolver call cannot be forcibly interrupted, but it does not
 `Socks5Bridge` implements `AutoCloseable`.
 Keep it open for the entire lifetime of requests, streams, and WebSockets using its selector, then close it to release the listener and owned connections.
 Closing an independently created HTTP client does not transfer ownership of a standalone bridge; the caller must close the bridge.
+During SOCKS negotiation for CONNECT, a local client disconnect while waiting for the CONNECT response closes the upstream socket without waiting for the handshake deadline.
+Optimistic tunnel bytes sent before the CONNECT response are preserved; once such bytes arrive, negotiation remains bounded by the handshake deadline.
 
 IMPORTANT: The loopback listener is intended for trusted local processes; loopback binding is not an authentication boundary between local users or processes.
 

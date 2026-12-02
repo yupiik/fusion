@@ -93,6 +93,23 @@ class Socks5BridgeHardeningTest {
     }
 
     @Test
+    void connectPreservesOptimisticTunnelBytes() throws Exception {
+        try (final var origin = new BridgeOrigin(false);
+             final var socks = new Socks5Fixture(null, Socks5Fixture.Reply.SUCCESS);
+             final var bridge = new Socks5Bridge(socks.uri(null));
+             final var client = connect(bridge)) {
+            final var target = "localhost:" + origin.uri("localhost", "/").getPort();
+            client.getOutputStream().write(("CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n\r\n" +
+                    "GET /optimistic HTTP/1.1\r\nHost: " + target + "\r\nConnection: close\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            client.getOutputStream().flush();
+            assertStatus(200, readHead(client.getInputStream()));
+            assertStatus(200, readHead(client.getInputStream()));
+            assertEquals("/optimistic", origin.request().path());
+        }
+    }
+
+    @Test
     void stalledHandshakeHasBoundedDeadlineAndReleasesAdmission() throws Exception {
         try (final var peer = new ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"));
              final var bridge = new Socks5Bridge(URI.create("socks5://127.0.0.1:" + peer.getLocalPort()),
