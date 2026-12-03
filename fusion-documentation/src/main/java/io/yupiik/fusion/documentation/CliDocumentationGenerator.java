@@ -28,12 +28,15 @@ import io.yupiik.fusion.framework.api.lifecycle.Stop;
 import io.yupiik.fusion.framework.api.scope.ApplicationScoped;
 
 import java.io.IOException;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BiPredicate;
+import java.util.logging.Logger;
 import java.util.stream.Stream;
 
 import static java.util.Comparator.comparing;
@@ -70,7 +73,7 @@ public class CliDocumentationGenerator implements Runnable {
                 })
                 .start();
              final var instances = container.lookups(CliCommand.class, it -> it.stream()
-                     .filter(c -> packageFilter.isBlank() || c.bean().type().getTypeName().startsWith(packageFilter))
+                     .filter(c -> packageFilter.isBlank() || matches(c.bean().type(), packageFilter))
                      .map(Instance::instance)
                      .map(c -> new Command(c.name(), ((CliCommand<?>) c).path(), c.description(), ((CliCommand<?>) c).parameters()))
                      .sorted(comparing(Command::name))
@@ -78,7 +81,10 @@ public class CliDocumentationGenerator implements Runnable {
             commands = instances.instance();
         }
         if (commands.isEmpty()) {
-            return; // todo: fail?
+            Logger.getLogger(CliDocumentationGenerator.class.getName()).warning(() -> packageFilter.isBlank() ?
+                    "No CLI command found, no documentation generated" :
+                    "No CLI command matches package '" + packageFilter + "', no documentation generated");
+            return;
         }
         try {
             final var base = outputBase();
@@ -102,6 +108,17 @@ public class CliDocumentationGenerator implements Runnable {
         } catch (final IOException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    // command beans are typed CliCommand<CommandClass> since the compact bindings so the package is the one of the
+    // type argument, the full type name is still tested to keep filters written against it working
+    private static boolean matches(final Type type, final String packageFilter) {
+        if (type.getTypeName().startsWith(packageFilter)) {
+            return true;
+        }
+        return type instanceof ParameterizedType pt && pt.getRawType() == CliCommand.class &&
+                pt.getActualTypeArguments().length == 1 &&
+                pt.getActualTypeArguments()[0].getTypeName().startsWith(packageFilter);
     }
 
     // Where to write the generated CLI documentation.

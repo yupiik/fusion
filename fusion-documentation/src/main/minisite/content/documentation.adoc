@@ -194,7 +194,7 @@ Configuration:
 | indexHeader        | Header - top content - of the index page.
 | indexName          | Name if the index page listing commands, defaults to `index.adoc`. Can also include some relative path to render it in another folder but ensure to adjust `indexRelativePath` then.
 | indexRelativePath  | Prefix to links to the command documentation, this is useful when the index page is generated in partials directory for example and you include it in another page.
-| package            | If set enables to filter the commands included by package.
+| package            | If set, only commands whose class name starts with this value are documented (typically their package). If no command matches, a warning is logged and nothing is generated.
 | outputBase         | Base directory where to generate the commands and command index documents. A relative path is resolved against the minisite source directory, an absolute one is used as-is.
 |===
 

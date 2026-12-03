@@ -16,11 +16,20 @@
 package io.yupiik.fusion.documentation;
 
 import io.yupiik.fusion.cli.internal.CliCommand;
+import io.yupiik.fusion.documentation.clisample.included.IncludedCommand;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -135,5 +144,61 @@ class CliDocumentationGeneratorTest {
 
         assertEquals(source.resolve("content/cli"), gen.outputBase(),
                 "The default outputBase must stay relative to the minisite source root");
+    }
+
+    @Test
+    void packageFilterMatchesTheCommandClass(@TempDir final Path out) throws IOException {
+        new CliDocumentationGenerator(out, Map.of(
+                "package", IncludedCommand.class.getPackageName(),
+                "outputBase", out.toString())).run();
+
+        assertTrue(Files.exists(out.resolve("included.adoc")), "The command of the filtered package must be documented");
+        assertFalse(Files.exists(out.resolve("excluded.adoc")), "A command outside of the filtered package must be skipped");
+        final var index = Files.readString(out.resolve("index.adoc"));
+        assertTrue(index.contains("== included"), index);
+        assertFalse(index.contains("== excluded"), index);
+    }
+
+    @Test
+    void packageFilterStillMatchesTheBeanTypeName(@TempDir final Path out) {
+        // filters written against the bean type name (CliCommand<...>) keep working
+        new CliDocumentationGenerator(out, Map.of(
+                "package", CliCommand.class.getName() + "<" + IncludedCommand.class.getPackageName() + ".",
+                "outputBase", out.toString())).run();
+
+        assertTrue(Files.exists(out.resolve("included.adoc")));
+        assertFalse(Files.exists(out.resolve("excluded.adoc")));
+    }
+
+    @Test
+    void warnsWhenNoCommandMatches(@TempDir final Path out) {
+        final var records = new ArrayList<LogRecord>();
+        final var handler = new Handler() {
+            @Override
+            public void publish(final LogRecord record) {
+                records.add(record);
+            }
+
+            @Override
+            public void flush() {
+                // no-op
+            }
+
+            @Override
+            public void close() {
+                // no-op
+            }
+        };
+        final var logger = Logger.getLogger(CliDocumentationGenerator.class.getName());
+        logger.addHandler(handler);
+        try {
+            new CliDocumentationGenerator(out, Map.of("package", "com.missing", "outputBase", out.toString())).run();
+        } finally {
+            logger.removeHandler(handler);
+        }
+
+        assertFalse(Files.exists(out.resolve("index.adoc")), "Nothing must be generated");
+        assertTrue(records.stream().anyMatch(r -> r.getLevel() == Level.WARNING && r.getMessage().contains("com.missing")),
+                "An unmatched filter must be reported, got: " + records.stream().map(LogRecord::getMessage).toList());
     }
 }
