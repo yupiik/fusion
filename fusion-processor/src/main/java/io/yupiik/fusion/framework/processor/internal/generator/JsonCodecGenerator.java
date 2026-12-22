@@ -26,7 +26,6 @@ import io.yupiik.fusion.framework.processor.internal.ParsedType;
 import io.yupiik.fusion.framework.processor.internal.meta.JsonSchema;
 import io.yupiik.fusion.framework.processor.internal.metadata.MetadataContributorRegistry;
 import io.yupiik.fusion.json.serialization.JsonCodec;
-import io.yupiik.fusion.json.serialization.MetadataJsonCodec;
 
 import javax.annotation.processing.ProcessingEnvironment;
 import javax.lang.model.element.Element;
@@ -56,7 +55,20 @@ import static javax.lang.model.element.ElementKind.RECORD;
 public class JsonCodecGenerator extends BaseGenerator implements Supplier<BaseGenerator.GeneratedClass> {
     // Persistent identity only, no class with this name is emitted.
     public static final String SUFFIX = "$FusionJsonCodec";
-    private static final String RUNTIME = MetadataJsonCodec.class.getName();
+    private static final int MODEL_CONSTRUCTOR = 10;
+    static final int METADATA_FIELD = 11;
+    private static final int KEY_OFFSETS = 12;
+    private static final int CODEC_FACADE = 14;
+    private static final int MODEL_TYPE = 15;
+    static final int BEAN_FACTORY = 16;
+    private static final int ENUM_FACTORY = 0;
+    private static final String FACADE = "$json{facade}";
+    private static final String METADATA = "$json{holder}.$json{field}";
+    // The emitter also recognizes cached fragments when fusion-json is absent from the processor path.
+    private static final String CODEC = "io.yupiik.fusion.json.serialization.JsonCodec";
+    private static final String CONTAINER = "io.yupiik.fusion.framework.api.RuntimeContainer";
+    private static final String DEPENDENTS = "java.util.List<io.yupiik.fusion.framework.api.Instance<?>>";
+    private static final String RUNTIME = "io.yupiik.fusion.json.serialization.MetadataJsonCodec";
     private static final String LIST_PREFIX = List.class.getName() + "<";
     private static final String COLLECTION_PREFIX = Collection.class.getName() + "<";
     private static final String SET_PREFIX = Set.class.getName() + "<";
@@ -119,7 +131,8 @@ public class JsonCodecGenerator extends BaseGenerator implements Supplier<BaseGe
         artifacts.add(new Binding.Artifact(id, codecBinding(modelClass, params)));
         if (generateBean) {
             final var beanId = id + "." + FusionBean.class.getSimpleName();
-            artifacts.add(new Binding.Artifact(beanId, codecBean(packageName, modelClass, id)));
+            artifacts.add(new Binding.Artifact(beanId, codecBean(packageName, modelClass,
+                    "$codecFactory{" + id + "}", List.of())));
         }
         return new GeneratedClass(id, null, artifacts);
     }
@@ -147,15 +160,15 @@ public class JsonCodecGenerator extends BaseGenerator implements Supplier<BaseGe
                     RUNTIME + ".ValueKind." + p.types().paramTypeDef().name() + ", " + isJavaLangWrapper(p.type()) + ", " +
                     p.others() + ", " + p.ignored() + ", " + delegateTypeExpr(p) + ")";
         }).collect(joining(",\n"));
-        final var factory = "new " + RUNTIME + "<" + modelClass + ">(" + modelClass + ".class, java.util.List.of(" +
+        final var metadata = "new " + RUNTIME + "<" + modelClass + ">(" + modelClass + ".class, java.util.List.of(" +
                 properties + "), new int[]{" +
                 write.stream().map(p -> Integer.toString(params.indexOf(p))).collect(joining(", ")) +
                 "}, java.util.Arrays.<java.util.function.Function<" + modelClass + ", Object>>asList(" +
                 params.stream().map(p -> p.ignored() ? "(java.util.function.Function<" + modelClass + ", Object>) null" :
                         modelClass + "::" + p.javaName()).collect(joining(", ")) +
-                "), " + Binding.helperReference(12) + ", " + Binding.helperReference(10) + ")";
+                "), " + Binding.helperReference(KEY_OFFSETS) + ", " + Binding.helperReference(MODEL_CONSTRUCTOR) + ")";
         final var methods = new ArrayList<Binding.Method>();
-        methods.add(new Binding.Method(10,
+        methods.add(new Binding.Method(MODEL_CONSTRUCTOR,
                 (params.stream().anyMatch(p -> p.type().toString().contains("<")) ? "@SuppressWarnings(\"unchecked\")\n" : "") +
                         "private static " + modelClass + " $method(Object[] args) { return new " + modelClass + "(" +
                         params.stream().map(p -> (Object.class.getName().equals(p.type().toString()) ? "" : "(" + p.type() + ") ") +
@@ -167,22 +180,61 @@ public class JsonCodecGenerator extends BaseGenerator implements Supplier<BaseGe
             }
         }
         offsets.append("default -> -1; }; }");
-        methods.add(new Binding.Method(12, offsets.toString(), ""));
-        return new Binding(packageName, null, JsonCodec.class.getName() + "<" + modelClass + ">", factory, methods);
+        methods.add(new Binding.Method(KEY_OFFSETS, offsets.toString(), ""));
+        methods.add(new Binding.Method(METADATA_FIELD, "private static final " + RUNTIME + '<' + modelClass +
+                "> $json{field} = " + metadata + ";"));
+
+        // The unnamed package cannot qualify a model shadowed by a nested context type
+        // inherited from JsonCodec. Bind the model in the class header instead.
+        final int separator = modelClass.indexOf('.');
+        final var leadingName = separator < 0 ? modelClass : modelClass.substring(0, separator);
+        final boolean contextModel = "DeserializationContext".equals(leadingName) || "SerializationContext".equals(leadingName);
+        final var facadeType = contextModel ? "$Model" : modelClass;
+        final var newFacade = "new " + FACADE + (contextModel ? "<>()" : "()");
+        methods.add(new Binding.Method(CODEC_FACADE, "private static final class " + FACADE +
+                (contextModel ? "<$Model extends " + modelClass + ">" : "") + " extends " + RUNTIME + ".Lazy<" + facadeType + ">" +
+                (generateBean ? " implements " + factoryType(facadeType) : "") + " {\n" +
+                (generateBean ? "    @Override public " + codecType(facadeType) + " apply(final " + CONTAINER +
+                        " container, final " + DEPENDENTS + " dependents) { return " + newFacade + "; }\n" : "") +
+                "    @Override public java.lang.reflect.Type type() { return " +
+                (contextModel ? Binding.helperCall(MODEL_TYPE) + "()" : modelClass + ".class") + "; }\n" +
+                "    @Override protected " + RUNTIME + "<" + facadeType + "> metadata() { return " +
+                (contextModel ? "(" + RUNTIME + "<$Model>) " : "") + METADATA + "; }\n  }"));
+        if (contextModel) {
+            methods.add(new Binding.Method(MODEL_TYPE, "private static java.lang.reflect.Type $method() { return " + modelClass + ".class; }"));
+        }
+        if (generateBean) {
+            // The descriptor may be in a separate holder in this package. Keep the facade private.
+            methods.add(new Binding.Method(BEAN_FACTORY, "static " + factoryType(modelClass) +
+                    " $method() { return " + newFacade + "; }"));
+        }
+        return new Binding(packageName, null, codecType(modelClass), newFacade, methods, Binding.Construction.RECORD_CODEC);
+    }
+
+    public static Binding codecBean(final String packageName, final String modelClass, final String codecId) {
+        final var factory = Binding.reference(codecId);
+        return codecBean(packageName, modelClass, Binding.helperReference(ENUM_FACTORY),
+                List.of(Binding.Method.callback(ENUM_FACTORY, "@SuppressWarnings(\"cast\")\nprivate static " + codecType(modelClass) + " $method(" +
+                        CONTAINER + " container, " + DEPENDENTS + " dependents) { return " + factory + "; }",
+                        "(container, dependents) -> " + factory)));
     }
 
     // Shared with enum codecs; the registration type is JsonCodec<Model>, never the runtime adapter class.
-    public static Binding codecBean(final String packageName, final String modelClass, final String codecId) {
-        final var codec = JsonCodec.class.getName() + "<" + modelClass + ">";
+    private static Binding codecBean(final String packageName, final String modelClass, final String factory,
+                                     final List<Binding.Method> methods) {
         return new Binding(packageName, "bean", FusionBean.class.getName() + "<?>",
                 "new io.yupiik.fusion.framework.api.container.bean.FunctionalBean<>(new " +
                         ParsedType.PARAMETERIZED_TYPE_IMPL + "(" + JsonCodec.class.getName() + ".class, " + modelClass + ".class), " +
-                        DefaultScoped.class.getName() + ".class, 1000, 0, java.util.Map.of(), " + Binding.helperReference(0) +
-                        ", null, null, null, false)",
-                List.of(Binding.Method.callback(0, "@SuppressWarnings(\"cast\")\nprivate static " + codec + " $method(" +
-                        "io.yupiik.fusion.framework.api.RuntimeContainer container, " +
-                        "java.util.List<io.yupiik.fusion.framework.api.Instance<?>> dependents) { return " +
-                        Binding.reference(codecId) + "; }", "(container, dependents) -> " + Binding.reference(codecId))));
+                        DefaultScoped.class.getName() + ".class, 1000, 0, java.util.Map.of(), " + factory +
+                        ", null, null, null, false)", methods);
+    }
+
+    private static String codecType(final String modelClass) {
+        return CODEC + '<' + modelClass + '>';
+    }
+
+    private static String factoryType(final String modelClass) {
+        return "java.util.function.BiFunction<" + CONTAINER + ", " + DEPENDENTS + ", " + codecType(modelClass) + '>';
     }
 
     private static String literal(final String value) {

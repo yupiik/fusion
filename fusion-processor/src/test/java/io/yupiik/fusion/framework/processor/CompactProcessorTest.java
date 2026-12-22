@@ -169,7 +169,7 @@ class CompactProcessorTest {
     }
 
     @Test
-    void packageAccessUsesSiblingStreamsWithPrivateTypedHelpers() throws Exception {
+    void packageAccessUsesSiblingBuilderCallsWithPrivateTypedHelpers() throws Exception {
         compile(Map.of("business.Service", """
                 package business;
                 @io.yupiik.fusion.framework.build.api.scanning.Bean
@@ -185,18 +185,20 @@ class CompactProcessorTest {
                 public class Probe { public static String event() { return Service.event; } }
                 """));
         final var source = Files.readString(work.resolve("generated/demo/Module.java"));
-        assertTrue(source.contains(".beans().forEachOrdered(builder::add)"), source);
-        assertTrue(source.contains(".listeners().forEachOrdered(builder::add)"), source);
+        assertTrue(source.contains(".beans(builder);"), source);
+        assertTrue(source.contains(".listeners(builder);"), source);
+        assertFalse(source.contains("forEachOrdered"), source);
         assertFalse(source.contains("business.Service"), source);
         assertFalse(Files.exists(work.resolve("generated/business/FusionFactories.java")));
-        for (final var file : holderSources()) {
-            final var sibling = Files.readString(file);
-            assertTrue(sibling.contains("builder.add(new io.yupiik.fusion.framework.api.container.bean.FunctionalBean") ||
-                        sibling.contains("builder.add(new io.yupiik.fusion.framework.api.container.listener.FunctionalListener"), sibling);
-            assertFalse(sibling.contains(" factory"), sibling);
-            assertFalse(sibling.contains("public static business.Service"), sibling);
-            assertFalse(sibling.contains(".copy()"), sibling);
-        }
+        final var holders = holderSources();
+        assertEquals(1, holders.size(), holders.toString());
+        final var sibling = Files.readString(holders.get(0));
+        assertTrue(sibling.contains("builder.add(new io.yupiik.fusion.framework.api.container.bean.FunctionalBean"), sibling);
+        assertTrue(sibling.contains("builder.add(new io.yupiik.fusion.framework.api.container.listener.FunctionalListener"), sibling);
+        assertFalse(sibling.contains("builder.build()"), sibling);
+        assertFalse(sibling.contains(" factory"), sibling);
+        assertFalse(sibling.contains("public static business.Service"), sibling);
+        assertFalse(sibling.contains(".copy()"), sibling);
         try (final var loader = loader()) {
             final var module = module(loader);
             assertEquals(List.of("business.Service"), module.beans().map(it -> it.type().getTypeName()).toList());
@@ -205,13 +207,32 @@ class CompactProcessorTest {
                 container.emit("package-event");
                 assertEquals("package-event", loader.loadClass("business.Probe").getMethod("event").invoke(null));
             }
+            final var filter = new FusionModule() {
+                @Override
+                public java.util.function.BiPredicate<io.yupiik.fusion.framework.api.RuntimeContainer,
+                        io.yupiik.fusion.framework.api.container.FusionBean<?>> beanFilter() {
+                    return (container, bean) -> !bean.type().getTypeName().equals("business.Service");
+                }
+
+                @Override
+                public java.util.function.BiPredicate<io.yupiik.fusion.framework.api.RuntimeContainer,
+                        io.yupiik.fusion.framework.api.container.FusionListener<?>> listenerFilter() {
+                    return (container, listener) -> listener.eventType() != String.class;
+                }
+            };
+            try (final var container = ConfiguringContainer.of().disableAutoDiscovery(true).register(module, filter).start()) {
+                final var type = loader.loadClass("business.Service");
+                assertThrows(io.yupiik.fusion.framework.api.exception.NoMatchingBeanException.class, () -> container.lookup(type));
+                container.emit("filtered-event");
+                assertEquals("package-event", loader.loadClass("business.Probe").getMethod("event").invoke(null));
+            }
         }
     }
 
     @Test
     void reusingAModuleKeepsContainerInstancesLocksAndListenersIndependent() throws Exception {
-        compile(Map.of("demo.Service", """
-                package demo;
+        compile(Map.of("business.Service", """
+                package business;
                 @io.yupiik.fusion.framework.api.scope.ApplicationScoped
                 public class Service {
                     private static int sequence;
@@ -235,7 +256,7 @@ class CompactProcessorTest {
             assertNotSame(firstBean, secondBean);
             assertNotSame(firstBean.getLock(), secondBean.getLock());
             assertNotSame(module.listeners().findFirst().orElseThrow(), module.listeners().findFirst().orElseThrow());
-            final var type = loader.loadClass("demo.Service");
+            final var type = loader.loadClass("business.Service");
             try (final var second = ConfiguringContainer.of().disableAutoDiscovery(true).register(module).start()) {
                 try (final var first = ConfiguringContainer.of().disableAutoDiscovery(true).register(module).start();
                      final var firstInstance = first.lookup(type);
@@ -393,14 +414,15 @@ class CompactProcessorTest {
     }
 
     @Test
-    void obsoleteSerializedOperationsRequireCleanRebuild() throws Exception {
+    void priorFragmentCacheVersionRequiresCleanRebuild() throws Exception {
         compile(Map.of("demo.A", bean("A")));
         try (final var out = new java.io.DataOutputStream(Files.newOutputStream(stateDirectory(work.resolve("state"), work.resolve("classes"), "").resolve("compact-v1.bin")))) {
-            out.writeInt(1);
+            out.writeInt(6);
             out.writeInt(0);
         }
         final var failure = assertThrows(RuntimeException.class, () -> compile(Map.of("demo.A", bean("A"))));
         assertTrue(failure.getCause().getMessage().contains("full clean rebuild"), failure.toString());
+        assertEquals("Unsupported fragment cache version", failure.getCause().getCause().getMessage());
     }
 
     @Test
@@ -415,21 +437,100 @@ class CompactProcessorTest {
     }
 
     @Test
+    void retainedStandaloneBeanInterruptsACompactRun() throws Exception {
+        final var moduleOption = "-Afusion.moduleFqn=demo.Module";
+        final var first = orderedBean("business", "A", "String");
+        compile(Map.of("business.A", first, "business.Z", orderedBean("business", "Z", "Integer"),
+                "business.Middle", """
+                        package business;
+                        import io.yupiik.fusion.framework.api.*;
+                        public class Middle implements io.yupiik.fusion.framework.api.container.FusionBean<String> {
+                            public Class<?> type() { return String.class; }
+                            public String create(RuntimeContainer c, java.util.List<Instance<?>> deps) { return "middle"; }
+                        }
+                        """), moduleOption);
+        final var members = stateDirectory(work.resolve("state"), work.resolve("classes"), "").resolve("modules/demo/Module.members");
+        Files.writeString(members, "bean:business.Middle\n", java.nio.file.StandardOpenOption.APPEND);
+        compile(Map.of("business.A", first), moduleOption);
+        try (final var loader = loader()) {
+            assertEquals(List.of("business.A", "java.lang.String", "business.Z"),
+                    module(loader).beans().map(it -> it.type().getTypeName()).toList());
+        }
+    }
+
+    @Test
     void holderRegistrationPreservesStableOrderAcrossInterleavedPackages() throws Exception {
         compile(Map.of(
-                "demo.a", bean("a"),
-                "demo.z", bean("z"),
-                "demo.m.Middle", "package demo.m; @io.yupiik.fusion.framework.build.api.scanning.Bean public class Middle {}"),
+                "business.a", orderedBean("business", "a", "String"),
+                "business.b", orderedBean("business", "b", "Integer"),
+                "business.m.Middle", orderedBean("business.m", "Middle", "Long"),
+                "business.z", orderedBean("business", "z", "Boolean"),
+                "demo.Last", bean("Last")),
                 "-Afusion.moduleFqn=demo.Module");
+        final var holders = holderNames();
+        assertEquals(2, holders.size(), holders.toString());
+        assertEquals(1, holders.stream().filter(it -> it.startsWith("business.FusionBindings_")).count());
+        assertEquals(1, holders.stream().filter(it -> it.startsWith("business.m.FusionBindings_")).count());
         try (final var loader = loader()) {
-            assertEquals(List.of("demo.a", "demo.m.Middle", "demo.z"),
-                    module(loader).beans().map(it -> it.type().getTypeName()).toList());
+            final var module = module(loader);
+            assertEquals(List.of("business.a", "business.b", "business.m.Middle", "business.z", "demo.Last"),
+                    module.beans().map(it -> it.type().getTypeName()).toList());
+            assertEquals(List.of(String.class, Integer.class, Long.class, Boolean.class),
+                    module.listeners().map(it -> it.eventType()).toList());
         }
         final var generated = Files.readString(work.resolve("generated/demo/Module.java"));
         assertFalse(generated.contains(".factory("), generated);
         assertTrue(generated.contains("builder.add("), generated);
         assertFalse(generated.contains("builder, int from"), generated);
         assertFalse(generated.contains("beans0("), generated);
+    }
+
+    private String orderedBean(final String pack, final String name, final String eventType) {
+        return "package " + pack + "; @io.yupiik.fusion.framework.build.api.scanning.Bean public class " + name + " { " +
+                "void onEvent(@io.yupiik.fusion.framework.build.api.event.OnEvent " + eventType + " event) {} }";
+    }
+
+    @Test
+    void descriptorBatchesChargeOnlyForCallsToLargeConfigurationFactories() throws Exception {
+        final var fields = IntStream.range(0, 220).mapToObj(it -> "String property" + it).collect(joining(", "));
+        compile(Map.of(
+                "business.Alpha", "package business; @io.yupiik.fusion.framework.build.api.configuration.RootConfiguration(\"a\") public record Alpha(" + fields + ") {}",
+                "business.Beta", "package business; @io.yupiik.fusion.framework.build.api.configuration.RootConfiguration(\"b\") public record Beta(" + fields + ") {}"),
+                "-Afusion.moduleFqn=demo.Module");
+        final var sources = new ArrayList<String>();
+        for (final var holder : holderSources()) {
+            sources.add(Files.readString(holder));
+        }
+        assertEquals(2, sources.stream().filter(it -> it.length() > 48_000).count(), "One construction owner per large factory");
+        final var descriptors = sources.stream().filter(it -> it.contains("builder.add(")).toList();
+        assertEquals(1, descriptors.size());
+        assertTrue(descriptors.get(0).contains(".Alpha$FusionConfigurationFactory()"), descriptors.get(0));
+        assertTrue(descriptors.get(0).contains(".Beta$FusionConfigurationFactory()"), descriptors.get(0));
+        try (final var loader = loader()) {
+            final var module = module(loader);
+            assertEquals(List.of("business.Alpha", "business.Beta"), module.beans().map(it -> it.type().getTypeName()).toList());
+        }
+    }
+
+    @Test
+    void combinedBeanAndListenerBatchesHaveABoundedDescriptorCount() throws Exception {
+        final var classes = IntStream.range(0, 20)
+                .mapToObj(it -> "@io.yupiik.fusion.framework.build.api.scanning.Bean public static class B" + it + " { " +
+                        "void onEvent(@io.yupiik.fusion.framework.build.api.event.OnEvent String event) {} }")
+                .collect(joining("\n"));
+        compile(Map.of("business.Many", "package business; public class Many {" + classes + "}"),
+                "-Afusion.moduleFqn=demo.Module");
+        final var holders = holderSources();
+        assertEquals(2, holders.size(), holders.toString());
+        for (final var holder : holders) {
+            assertTrue(Files.readString(holder).lines().filter(it -> it.contains("builder.add(")).count() <= 32, holder.toString());
+            assertTrue(Files.exists(work.resolve("classes/business/" + holder.getFileName().toString().replace(".java", ".class"))));
+        }
+        try (final var loader = loader()) {
+            final var module = module(loader);
+            assertEquals(20, module.beans().count());
+            assertEquals(20, module.listeners().count());
+        }
     }
 
     @Test

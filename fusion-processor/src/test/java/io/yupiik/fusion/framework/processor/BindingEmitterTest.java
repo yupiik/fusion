@@ -129,16 +129,19 @@ class BindingEmitterTest {
     }
 
     @Test
-    void aggregateDescriptorExpressionsOverflowIntoBoundedStreamOwners() throws Exception {
+    void aggregateDescriptorExpressionsOverflowIntoBoundedBuilderShards() throws Exception {
         compileFragments(List.of(), beanExpression("java.util.Map.of(\"large\", \"" + "x".repeat(1_500) + "\")",
                         "(container, dependencies) -> new demo.Input.Settings(\"bounded\")"),
                 40, "classes", "io.yupiik.fusion.framework.api.container.FusionBean<?>", "bean");
         final var source = Files.readString(work.resolve("generated/demo/Module.java"));
-        assertTrue(source.contains(".beans().forEachOrdered(builder::add)"), source);
+        assertTrue(source.contains(".beans(builder);"), source);
+        assertFalse(source.contains("forEachOrdered"), source);
         assertFalse(source.contains(".copy()"), source);
         assertFalse(Files.exists(work.resolve("generated/demo/FusionFactories.java")));
         final var holder = holderSource();
+        assertTrue(holder.contains("public static void beans(final java.util.stream.Stream.Builder<"), holder);
         assertTrue(holder.contains("builder.add(new io.yupiik.fusion.framework.api.container.bean.FunctionalBean<>"), holder);
+        assertFalse(holder.contains("builder.build()"), holder);
         assertFalse(holder.contains(" factory"), holder);
         try (final var files = Files.list(work.resolve("generated/demo"))) {
             for (final var file : files.filter(it -> it.toString().endsWith(".java")).toList()) {
@@ -770,13 +773,15 @@ class BindingEmitterTest {
                         throw new IllegalStateException(e);
                     }
                 };
-                ProcessorInternals.invoke(emitterType.getMethod("emit", Consumer.class, String.class), emitter, writer, kind == null ? null : "demo.Module");
+                ProcessorInternals.invoke(emitterType.getMethod("prepare"), emitter);
+                final var ids = new ArrayList<String>();
+                for (int index = 0; index < artifacts; index++) {
+                    ids.add("demo." + (index < 26 ? String.valueOf((char) ('A' + index)) : "Artifact" + index));
+                }
+                ids.sort(String::compareTo);
+                ProcessorInternals.invoke(emitterType.getMethod("emit", Consumer.class, String.class, List.class, List.class),
+                        emitter, writer, kind == null ? null : "demo.Module", "bean".equals(kind) ? ids : List.of(), "listener".equals(kind) ? ids : List.of());
                 if (kind != null) {
-                    final var ids = new ArrayList<String>();
-                    for (int index = 0; index < artifacts; index++) {
-                        ids.add("demo." + (index < 26 ? String.valueOf((char) ('A' + index)) : "Artifact" + index));
-                    }
-                    ids.sort(String::compareTo);
                     final var registrations = (List<?>) emitterType.getMethod("registrationCalls", List.class).invoke(emitter, ids);
                     final var helpers = (String) emitterType.getMethod("moduleHelpers").invoke(emitter);
                     try (final var out = processingEnv.getFiler().createSourceFile("demo.Module").openWriter()) {

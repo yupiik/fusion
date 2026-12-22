@@ -35,6 +35,7 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import static io.yupiik.fusion.json.serialization.MetadataJsonCodec.ContainerKind.LIST;
@@ -71,6 +72,46 @@ class MetadataJsonCodecTest {
             Arrays.asList(Envelope::root, Envelope::any, Envelope::items, Envelope::index, Envelope::others, null),
             length -> switch (length) { case 3 -> 0; case 4 -> 1; case 5 -> 2; default -> -1; },
             MetadataJsonCodecTest::createEnvelope);
+
+    @Test
+    void mapperClosesCustomLazyCodecsWithoutResolvingUnusedMetadata() {
+        class CloseableNodeCodec extends MetadataJsonCodec.Lazy<Node> implements AutoCloseable {
+            private final AtomicInteger resolutions = new AtomicInteger();
+            private final AtomicInteger closes = new AtomicInteger();
+
+            @Override
+            public Type type() {
+                return Node.class;
+            }
+
+            @Override
+            protected MetadataJsonCodec<Node> metadata() {
+                resolutions.incrementAndGet();
+                return node;
+            }
+
+            @Override
+            public void close() {
+                closes.incrementAndGet();
+            }
+        }
+
+        final var unused = new CloseableNodeCodec();
+        mapper(unused).close();
+        assertEquals(0, unused.resolutions.get());
+        assertEquals(1, unused.closes.get());
+
+        final var used = new CloseableNodeCodec();
+        try (final var mapper = mapper(used)) {
+            try (final var copy = mapper.as(JsonMapper.Configuring.class).orElseThrow().build()) {
+                assertEquals(new Node("leaf", null), copy.fromString(Node.class, "{\"n\\\"m\":\"leaf\"}"));
+            }
+            assertEquals(0, used.closes.get());
+            assertEquals("{\"n\\\"m\":\"leaf\"}", mapper.toString(new Node("leaf", null)));
+        }
+        assertEquals(1, used.resolutions.get());
+        assertEquals(1, used.closes.get());
+    }
 
     @Test
     void enumConversionUsesDirectCallback() {

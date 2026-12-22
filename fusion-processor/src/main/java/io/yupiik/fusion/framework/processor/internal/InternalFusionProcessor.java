@@ -1404,44 +1404,46 @@ public class InternalFusionProcessor extends AbstractProcessor {
             modelIndex.emit();
             final boolean generateModule = Boolean.parseBoolean(processingEnv.getOptions().getOrDefault("fusion.generateModule", "true"));
             final var moduleName = generateModule ? findOrCreateModuleName() : null;
-            bindings.emit(generated -> {
-                try {
-                    doWriteGeneratedClass(generated, processingEnv.getFiler().createSourceFile(generated.name()));
-                } catch (final IOException e) {
-                    throw new IllegalStateException(e);
-                }
-            }, moduleName);
+            bindings.prepare();
             allBeans.addAll(bindings.registrations("bean"));
             allListeners.addAll(bindings.registrations("listener"));
-            if ((allBeans.isEmpty() && allListeners.isEmpty() && !bindings.hadArtifacts() && !bindings.hasModuleConstruction()) ||
-                    !generateModule) {
-                retireGeneratedModule(null);
-                moduleGenerated = true;
-                return;
-            }
             final var spiLocation = "META-INF/services/" + FusionModule.class.getName();
             // A processor runs per compilation unit/round: on incremental builds (IDE, Gradle, maven useIncrementalCompilation)
             // only a subset of the sources is ever seen by one invocation, so the current round state is NOT the whole
             // application. To avoid the generated module/SPI entries to be clobbered with the partial subset we compose the
             // module from a durable union persisted in workdir (META-INF-services-kind file) plus the current round, then
             // prune entries whose generated class no longer exists on the classpath (deletions).
-            final var beans = loadModuleBeans(moduleName);
-            final var listeners = loadModuleListeners(moduleName);
+            final var beans = generateModule ? loadModuleBeans(moduleName) : new HashSet<String>();
+            final var listeners = generateModule ? loadModuleListeners(moduleName) : new HashSet<String>();
             beans.removeIf(it -> bindings.wasBinding(it) && !bindings.contains(it));
             listeners.removeIf(it -> bindings.wasBinding(it) && !bindings.contains(it));
             prune(beans, listeners);
             beans.addAll(allBeans);
             listeners.addAll(allListeners);
-            persistModule(moduleName, beans, listeners);
-
-            writeSpi(spiLocation, moduleName, beans, listeners);
-
             final var sortedBeans = beans.stream()
                     .sorted()
                     .toList();
             final var sortedListeners = listeners.stream()
                     .sorted()
                     .toList();
+            // A retained standalone registration can interrupt a compact holder run.
+            bindings.emit(generated -> {
+                try {
+                    doWriteGeneratedClass(generated, processingEnv.getFiler().createSourceFile(generated.name()));
+                } catch (final IOException e) {
+                    throw new IllegalStateException(e);
+                }
+            }, moduleName, sortedBeans, sortedListeners);
+            if ((allBeans.isEmpty() && allListeners.isEmpty() && !bindings.hadArtifacts() && !bindings.hasModuleConstruction()) ||
+                    !generateModule) {
+                retireGeneratedModule(null);
+                moduleGenerated = true;
+                return;
+            }
+            persistModule(moduleName, beans, listeners);
+
+            writeSpi(spiLocation, moduleName, beans, listeners);
+
             final var names = ParsedName.of(moduleName);
             final var module = new ModuleGenerator(processingEnv, elements, metadataContributorRegistry, names.packageName(), names.className(),
                     bindings.registrationCalls(sortedBeans), bindings.registrationCalls(sortedListeners), bindings.moduleHelpers())

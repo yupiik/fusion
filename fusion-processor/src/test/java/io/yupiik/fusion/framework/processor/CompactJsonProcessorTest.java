@@ -23,6 +23,7 @@ import io.yupiik.fusion.framework.api.container.bean.FunctionalBean;
 import io.yupiik.fusion.framework.processor.test.GeneratedFactories;
 import io.yupiik.fusion.json.internal.JsonMapperImpl;
 import io.yupiik.fusion.json.serialization.JsonCodec;
+import io.yupiik.fusion.json.serialization.MetadataJsonCodec;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -40,6 +41,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
@@ -47,7 +51,9 @@ import static java.util.stream.Collectors.joining;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -120,7 +126,7 @@ class CompactJsonProcessorTest {
                 }
             }
         }
-        assertGeneratedClasses(2); // Bounded owners contain construction directly; no per-model codec or bean classes.
+        assertGeneratedClasses(2); // Count top-level owners, not their private typed facades.
     }
 
     @Test
@@ -154,17 +160,223 @@ class CompactJsonProcessorTest {
         try (final var loader = loader()) {
             final var codecs = standaloneCodecs(loader);
             assertEquals(40, codecs.size());
+            final var owners = codecs.stream().map(it -> it.getClass().getEnclosingClass()).distinct().toList();
+            assertEquals(2, owners.size(), "The record codecs must be distributed across bounded construction owners");
+            for (final var owner : owners) {
+                final var holder = metadataHolder(owner);
+                final var fields = holder.getDeclaredFields();
+                assertTrue(fields.length > 1 && fields.length <= 32, owner.getName());
+                assertEquals(codecs.stream().filter(it -> it.getClass().getEnclosingClass() == owner).count(), fields.length);
+                assertTrue(java.util.Arrays.stream(fields).allMatch(it -> it.getType() == MetadataJsonCodec.class));
+                final var holderBytecode = bytecode(holder.getName().substring("demo.".length()));
+                assertEquals(fields.length, holderBytecode.lines().filter(it -> it.contains(": putstatic")).count(), holderBytecode);
+            }
             assertTrue(GeneratedFactories.beans(loader).isEmpty());
             assertTrue(GeneratedFactories.methods(loader, "demo", FusionBean.class).isEmpty());
             try (final var mapper = new JsonMapperImpl(codecs, key -> Optional.empty())) {
-                for (int i = 0; i < 40; i++) {
-                    assertEquals("{\"value\":\"ok\"}", mapper.toString(mapper.fromString(loader.loadClass("demo.Many$M" + i), "{\"value\":\"ok\"}")));
+                final var registry = JsonMapperImpl.class.getDeclaredField("codecs");
+                registry.setAccessible(true);
+                final var pendingRegistry = JsonMapperImpl.class.getDeclaredField("pendingCodecs");
+                pendingRegistry.setAccessible(true);
+                final var pending = pendingRegistry.get(mapper);
+                final var entries = pending.getClass().getDeclaredField("entries");
+                entries.setAccessible(true);
+                final var registered = (Map<?, ?>) registry.get(mapper);
+                final var unresolved = (Map<?, ?>) entries.get(pending);
+                for (final var codec : codecs) {
+                    assertNull(registered.get(codec.type()));
+                    assertSame(codec, unresolved.get(codec.type()));
                 }
+                try (final var copy = mapper.as(io.yupiik.fusion.json.JsonMapper.Configuring.class).orElseThrow().serializeNulls().build()) {
+                    assertSame(registered, registry.get(copy));
+                    assertSame(pending, pendingRegistry.get(copy));
+                    for (int i = 0; i < 40; i++) {
+                        final var type = loader.loadClass("demo.Many$M" + i);
+                        assertEquals("{\"value\":\"ok\"}", mapper.toString(copy.fromString(type, "{\"value\":\"ok\"}")));
+                        assertNull(unresolved.get(type));
+                    }
+                }
+                assertNull(entries.get(pending), "An exhausted pending registry must release its table");
+                codecs.forEach(codec -> assertSame(((MetadataJsonCodec.Lazy<?>) codec).delegate(), registered.get(codec.type())));
             }
         }
         assertGeneratedClasses(2);
         assertEquals(120, callbackSites(),
                 "Each model has only getter, key-offset and constructor callbacks without a module");
+    }
+
+    @Test
+    void moduleAndManualCodecsShareMetadataOnConcurrentFirstUse() throws Exception {
+        compile(Map.of("demo.Models", """
+                package demo;
+                import io.yupiik.fusion.framework.build.api.json.JsonModel;
+                public class Models {
+                    @JsonModel public record First(String first) {}
+                    @JsonModel public record Second(int second) {}
+                }
+                """));
+        assertEquals(6, callbackSites(),
+                "Only metadata callbacks remain, even with FunctionalBean registration");
+        assertEquals(3, jsonNestedClasses().size(), "One metadata holder and the existing two typed facades");
+        try (final var loader = loader()) {
+            final var owner = loader.loadClass("demo.Module");
+            final var module = (FusionModule) owner.getConstructor().newInstance();
+            final var beans = module.beans().toList();
+            assertEquals(2, beans.size());
+            assertTrue(beans.stream().allMatch(FunctionalBean.class::isInstance));
+            final var manual = standaloneCodecs(loader);
+            assertEquals(2, manual.size());
+            final var holder = metadataHolder(owner);
+            assertEquals(2, holder.getDeclaredFields().length);
+            assertFalse(bytecode("Module").contains("static {};"), "Constructing a module must not initialize JSON metadata");
+            try (final var container = ConfiguringContainer.of().disableAutoDiscovery(true).register(module).start()) {
+                final var codecs = new ArrayList<JsonCodec<?>>();
+                for (final var bean : beans) {
+                    try (final var i1 = container.lookup(bean.type()); final var i2 = container.lookup(bean.type())) {
+                        final var codec = assertInstanceOf(JsonCodec.class, i1.instance());
+                        assertNotSame(codec, i2.instance(), "Codec beans remain default scoped");
+                        final var manualCodec = manual.stream().filter(it -> it.type().equals(codec.type())).findFirst().orElseThrow();
+                        assertNotSame(manualCodec, codec);
+                        assertEquals(manualCodec.getClass(), codec.getClass(), "The descriptor must use the existing typed facade");
+                        final var facade = bytecode(codec.getClass().getName().substring("demo.".length()));
+                        assertInstanceOf(MetadataJsonCodec.Lazy.class, codec);
+                        assertEquals(1, facade.lines().filter(it -> it.contains(": getstatic") && it.contains(holder.getSimpleName())).count(), facade);
+                        assertFalse(facade.contains(": invokedynamic"), facade);
+                        codecs.add(codec);
+                    }
+                }
+                final var ready = new CountDownLatch(2);
+                final var start = new CountDownLatch(1);
+                final var threads = Executors.newFixedThreadPool(2);
+                try (final var mapper = new JsonMapperImpl(codecs, key -> Optional.empty())) {
+                    final var firstType = codecs.stream().map(JsonCodec::type)
+                            .filter(type -> type.getTypeName().endsWith("$First")).findFirst().orElseThrow();
+                    final var results = codecs.stream().map(codec -> threads.submit(() -> {
+                        ready.countDown();
+                        assertTrue(start.await(10, TimeUnit.SECONDS));
+                        final var first = mapper.toString(mapper.fromString(firstType, "{\"first\":\"ok\"}"));
+                        if (codec.type() == firstType) {
+                            return first;
+                        }
+                        assertEquals("{\"first\":\"ok\"}", first);
+                        final var second = ((Class<?>) codec.type()).getConstructor(int.class).newInstance(42);
+                        return mapper.toString(second);
+                    })).toList();
+                    final var bothReady = ready.await(10, TimeUnit.SECONDS);
+                    start.countDown();
+                    assertTrue(bothReady);
+                    assertEquals("{\"first\":\"ok\"}", results.get(0).get(10, TimeUnit.SECONDS));
+                    assertEquals("{\"second\":42}", results.get(1).get(10, TimeUnit.SECONDS));
+                } finally {
+                    threads.shutdownNow();
+                }
+            }
+        }
+    }
+
+    @Test
+    void siblingDescriptorHolderUsesTheRecordFacadeWithoutLambdaLinkage() throws Exception {
+        compile(Map.of("demo.Leaf", "package demo; @io.yupiik.fusion.framework.build.api.json.JsonModel record Leaf(int value) {}"),
+                "-Afusion.moduleFqn=app.Module");
+        // The generated construction and descriptor owners are both in demo, not in the module's package.
+        assertEquals(3, callbackSites());
+        assertEquals(2, jsonNestedClasses().size());
+        try (final var loader = loader()) {
+            final var module = (FusionModule) loader.loadClass("app.Module").getConstructor().newInstance();
+            final var bean = assertInstanceOf(FunctionalBean.class, module.beans().findFirst().orElseThrow());
+            assertNotSame(bean, module.beans().findFirst().orElseThrow());
+            final var manual = standaloneCodecs(loader).get(0);
+            try (final var container = ConfiguringContainer.of().disableAutoDiscovery(true).register(module).start();
+                 final var first = container.lookup(bean.type());
+                 final var second = container.lookup(bean.type())) {
+                final var codec = assertInstanceOf(JsonCodec.class, first.instance());
+                assertNotSame(codec, second.instance());
+                assertNotSame(manual, codec);
+                assertEquals(manual.getClass(), codec.getClass());
+                try (final var mapper = new JsonMapperImpl(List.of(codec), key -> Optional.empty())) {
+                    assertEquals("{\"value\":42}", mapper.toString(mapper.fromString(codec.type(), "{\"value\":42}")));
+                }
+            }
+        }
+    }
+
+    @Test
+    void defaultPackageRecordCanHaveTheSameNameAsAnInheritedContext() throws Exception {
+        compile(Map.of("DeserializationContext", """
+                @io.yupiik.fusion.framework.build.api.json.JsonModel
+                public record DeserializationContext(SerializationContext nested) {}
+                """, "SerializationContext", """
+                @io.yupiik.fusion.framework.build.api.json.JsonModel
+                public record SerializationContext(int value) {
+                    @io.yupiik.fusion.framework.build.api.json.JsonModel public record Payload(int value) {}
+                }
+                """), "-Afusion.moduleFqn=Module");
+        try (final var loader = loader(); final var mapper = new JsonMapperImpl(List.of(
+                GeneratedFactories.invoke(loader, "", "DeserializationContext$FusionJsonCodec", JsonCodec.class),
+                GeneratedFactories.invoke(loader, "", "SerializationContext$FusionJsonCodec", JsonCodec.class),
+                GeneratedFactories.invoke(loader, "", "SerializationContext$Payload$FusionJsonCodec", JsonCodec.class)), key -> Optional.empty())) {
+            final var payload = "{\"value\":42}";
+            assertEquals(payload, mapper.toString(mapper.fromString(loader.loadClass("SerializationContext$Payload"), payload)));
+            final var json = "{\"nested\":{\"value\":42}}";
+            assertEquals(json, mapper.toString(mapper.fromString(loader.loadClass("DeserializationContext"), json)));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void incrementalsRetireExactNestedClassesAndReuseUntouchedRecords(final boolean module) throws Exception {
+        final var valueModel = "package demo; @io.yupiik.fusion.framework.build.api.json.JsonModel record %s(String value) {}";
+        final var options = new String[]{"-Afusion.generateModule=" + module};
+        compile(Map.of("demo.A", valueModel.formatted("A"), "demo.B", valueModel.formatted("B"),
+                "demo.Business$Nested", "package demo; class Business$Nested {}"), options);
+        final var first = jsonNestedClasses();
+        assertEquals(3, first.size());
+        compile(Map.of("demo.A", valueModel.formatted("A")), options);
+        assertEquals(first, jsonNestedClasses(), "Unchanged cached fragments must keep their generated binary names");
+        assertEquals(6, callbackSites(), "Re-emitting a cached record must not restore its bean constructor lambda");
+        if (module) {
+            try (final var loader = loader()) {
+                final var generated = (FusionModule) loader.loadClass("demo.Module").getConstructor().newInstance();
+                assertEquals(2, generated.beans().count());
+            }
+        }
+        Files.delete(work.resolve("sources/demo/A.java"));
+        compile(Map.of("demo.C", valueModel.formatted("C")), options);
+        assertEquals(3, jsonNestedClasses().size());
+        for (final var old : first) {
+            assertFalse(Files.exists(old), old.toString());
+        }
+        assertTrue(Files.exists(work.resolve("classes/demo/Business$Nested.class")));
+        try (final var loader = loader()) {
+            assertEquals(List.of("demo.B", "demo.C"), standaloneCodecs(loader).stream().map(it -> it.type().getTypeName()).sorted().toList());
+        }
+    }
+
+    @Test
+    void nestedClassInventoryRejectsAnUnrelatedOwner() throws Exception {
+        final var sources = Map.of("demo.Leaf", "package demo; @io.yupiik.fusion.framework.build.api.json.JsonModel record Leaf(int value) {}");
+        compile(sources);
+        final var inventory = work.resolve(".fusion-classes/compact-json-classes-v1");
+        final var nested = Files.readAllLines(inventory).get(0);
+        final var unrelated = "demo.Other" + nested.substring(nested.indexOf("$$FusionJson_"));
+        final var file = work.resolve("classes/" + unrelated.replace('.', '/') + ".class");
+        Files.writeString(file, "unrelated");
+        Files.writeString(inventory, unrelated);
+        final var failure = assertThrows(RuntimeException.class, () -> compile(sources));
+        assertTrue(failure.getCause().getMessage().contains("full clean rebuild"), failure.toString());
+        assertEquals("unrelated", Files.readString(file));
+    }
+
+    @Test
+    void missingNestedClassInventoryFailsClosed() throws Exception {
+        final var sources = Map.of("demo.Leaf", "package demo; @io.yupiik.fusion.framework.build.api.json.JsonModel record Leaf(int value) {}");
+        compile(sources);
+        final var generated = jsonNestedClasses();
+        assertEquals(2, generated.size());
+        Files.delete(work.resolve(".fusion-classes/compact-json-classes-v1"));
+        final var failure = assertThrows(RuntimeException.class, () -> compile(sources));
+        assertTrue(failure.getCause().getMessage().contains("full clean rebuild"), failure.toString());
+        assertEquals(generated, jsonNestedClasses());
     }
 
     @Test
@@ -399,6 +611,19 @@ class CompactJsonProcessorTest {
         return result;
     }
 
+    private Class<?> metadataHolder(final Class<?> owner) {
+        final var holders = java.util.Arrays.stream(owner.getDeclaredClasses())
+                .filter(it -> java.util.Arrays.stream(it.getDeclaredFields()).anyMatch(f -> f.getType() == MetadataJsonCodec.class)).toList();
+        assertEquals(1, holders.size(), owner.getName());
+        return holders.get(0);
+    }
+
+    private List<Path> jsonNestedClasses() throws Exception {
+        try (final var files = Files.list(work.resolve("classes/demo"))) {
+            return files.filter(it -> it.getFileName().toString().contains("$$FusionJson_")).sorted().toList();
+        }
+    }
+
     private void assertGeneratedClasses(final int count) throws Exception {
         try (final var files = Files.list(work.resolve("generated/demo"))) {
             final var sources = files.toList();
@@ -421,21 +646,25 @@ class CompactJsonProcessorTest {
         try (final var files = Files.list(work.resolve("classes/demo"))) {
             final var generated = files.filter(it -> {
                 final var name = it.getFileName().toString();
-                return name.startsWith("FusionBindings") || name.equals("FusionFactories.class") || name.startsWith("Module") || name.contains("FusionJsonCodec") || name.contains("FusionBean");
+                return !name.contains("$$FusionJson_") && (name.startsWith("FusionBindings") || name.equals("FusionFactories.class") ||
+                        name.startsWith("Module") || name.contains("FusionJsonCodec") || name.contains("FusionBean"));
             }).toList();
             assertTrue(generated.size() > 0 && generated.size() <= count + 1, generated.toString());
         }
     }
 
     private int callbackSites() throws Exception {
-        int sites = 0;
+        final var classes = new ArrayList<String>();
         try (final var files = Files.list(work.resolve("generated/demo"))) {
-            for (final var source : files.toList()) {
-                final var name = source.getFileName().toString().replace(".java", "");
-                final var bytecode = bytecode(name);
-                final var lambdas = LAMBDA_BOOTSTRAP.matcher(bytecode).results().map(it -> it.group(1)).toList();
-                sites += (int) DYNAMIC_INSTRUCTION.matcher(bytecode).results().filter(it -> lambdas.contains(it.group(1))).count();
-            }
+            files.map(it -> it.getFileName().toString().replace(".java", "")).forEach(classes::add);
+        }
+        jsonNestedClasses().stream().map(it -> it.getFileName().toString().replace(".class", ""))
+                .filter(it -> it.contains("_Metadata")).forEach(classes::add);
+        int sites = 0;
+        for (final var name : classes) {
+            final var bytecode = bytecode(name);
+            final var lambdas = LAMBDA_BOOTSTRAP.matcher(bytecode).results().map(it -> it.group(1)).toList();
+            sites += (int) DYNAMIC_INSTRUCTION.matcher(bytecode).results().filter(it -> lambdas.contains(it.group(1))).count();
         }
         return sites;
     }
@@ -465,7 +694,8 @@ class CompactJsonProcessorTest {
         final var compiler = ToolProvider.getSystemJavaCompiler();
         final var output = new StringWriter();
         try (final var manager = compiler.getStandardFileManager(null, null, null)) {
-            final var options = new ArrayList<>(List.of("--release", "17", "-classpath", System.getProperty("java.class.path"),
+            final var options = new ArrayList<>(List.of("--release", "17", "-classpath",
+                    System.getProperty("java.class.path") + java.io.File.pathSeparator + work.resolve("classes"),
                     "-d", work.resolve("classes").toString(), "-s", work.resolve("generated").toString(),
                     "-Afusion.workdir=" + work.resolve("state"), "-Afusion.moduleFqn=demo.Module",
                     "-Xlint:all,-processing,-serial", "-Werror"));
