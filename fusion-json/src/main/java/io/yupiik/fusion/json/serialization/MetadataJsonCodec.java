@@ -37,6 +37,35 @@ import java.util.function.IntUnaryOperator;
  * @param <A> model type
  */
 public final class MetadataJsonCodec<A> extends BaseJsonCodec<A> {
+    /** Shared dispatch for generated record codecs. Only the cold metadata lookup varies by model. */
+    public abstract static class Lazy<A> implements JsonCodec<A> {
+        private volatile MetadataJsonCodec<A> delegate;
+
+        /** Returns the same immutable holder field on every call, including concurrent first use. */
+        protected abstract MetadataJsonCodec<A> metadata();
+
+        /** Resolves the shared codec so a mapper can cache it instead of the generated facade. */
+        public final MetadataJsonCodec<A> delegate() {
+            final var current = delegate;
+            if (current != null) {
+                return current;
+            }
+            final var resolved = metadata();
+            delegate = resolved;
+            return resolved;
+        }
+
+        @Override
+        public final A read(final DeserializationContext context) throws IOException {
+            return delegate().read(context);
+        }
+
+        @Override
+        public final void write(final A value, final SerializationContext context) throws IOException {
+            delegate().write(value, context);
+        }
+    }
+
     private final char[][] keys;
     private final FieldMeta<A>[] readFields;
     private final FieldMeta<A>[] writeFields;

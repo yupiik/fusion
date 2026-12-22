@@ -47,7 +47,7 @@ This is source-composition reuse, not runtime descriptor or business-instance ca
 
 == Source budgets and generated names
 
-The emitter uses deterministic sorted fragment ordering and groups separate owners by package and registration kind.
+The emitter groups descriptors by package. Beans and listeners can share a holder but have separate contribution methods.
 The current aggregate source-weight budget is 48,000 characters for module-owned fragments and separate owner batches.
 Separate owner batches also split at 32 fragments.
 The weight includes construction expressions, helper declarations, explicit inline callbacks and conservative transitive construction references.
@@ -59,7 +59,7 @@ These are internal source heuristics, not user-tunable performance promises or e
 
 Separate owners use the `FusionBindings_` prefix with a namespace and local shard suffixes.
 Their namespace is computed only after current fragments replace touched origins and deleted origins are pruned from the retained inventory.
-It hashes the complete sorted logical inventory, not just the current compiler round: stable artifact IDs, origin binary names, package, registration kind and type, factory expressions, helper operation IDs, declarations and inline expressions.
+It hashes the complete sorted fragment inventory, not just the current compiler round: stable artifact IDs, origin binary names, package, registration kind and type, construction kind, factory expressions, helper operation IDs, declarations and inline expressions.
 The versioned canonical encoding uses UTF-8 byte lengths and collection counts, the resolved root-module FQN (or its absence), JPMS identity, and effective boolean options controlling module and automatic bean emission.
 Source URIs, class-output paths, work directories, checkout names and round-coordination names are excluded.
 The namespace is the first 12 bytes of a SHA-256 digest rendered in hexadecimal.
@@ -91,19 +91,24 @@ Scalar and collection conversion/default evaluation order and the distinction be
 
 Bean construction, field injection, lifecycle handling and producer invocation use typed callbacks bound to shared descriptors.
 Listeners likewise bind their event type, priority and invocation callback without generating a separate implementation for each listener method.
-The module supplies registration streams directly, or includes ordered streams from real package owners when splitting is required.
+The module builds each registration stream in stable ID order. Package owners contribute contiguous runs directly to its builder.
 A shared descriptor class or business type does not collapse distinct registrations into one registration.
 Lazy delegation still needs a generated business subclass, independently of descriptor composition.
 
 === JSON
 
-Record codecs use the shared `MetadataJsonCodec` runtime implementation with property metadata and typed constructor, key-length lookup and accessor callbacks.
+Each record has a typed codec facade which also implements its optional bean factory, avoiding a separate factory lambda.
+The first mapper lookup or direct codec read or write initializes the `MetadataJsonCodec` instances for records sharing that construction owner.
+The mapper keeps unresolved facades in a separate registry. First lookup publishes the shared runtime codec to the ready registry and removes the pending facade. Ready lookups do not check for laziness, and the mapper releases the pending table once it is empty.
+Direct calls through an injected or manually obtained codec still go through its typed facade.
+The JVM initializes this holder once per class loader. An initialization failure affects the whole holder.
+The `$$FusionJson_` binary name segment is reserved for generated nested classes.
 Each non-ignored property contributes a direct accessor callback; ignored properties contribute no accessor callback.
 Enum serialization uses a direct `name()` or `toJsonString()` callback, with typed conversion for input.
 Constructor slots, parser key-length ordering and serialization ordering remain independent.
 The runtime copies property and accessor metadata at construction and resolves nested codecs from each read or write context.
 Sharing a generated codec therefore does not share mapper-specific delegate overrides.
-A codec's `type()` identifies the model; the shared adapter class does not.
+Use the codec's `type()` to identify the model rather than relying on its implementation class.
 The xref:json.adoc[JSON page] retains the observable null, duplicate-key, ignored-property and extension-map rules.
 
 === HTTP, JSON-RPC and CLI
@@ -165,7 +170,8 @@ This discovery requires no runtime reflection or native-image resource registrat
 
 The external fragment cache preserves wiring for source origins omitted from a partial compilation.
 Touching a source origin removes its previous fragments before the current generators contribute replacements, and deleted source origins are pruned.
-The versioned binary cache retains typed source fragments, helper declarations and explicit inline expressions, not runtime descriptors.
+The versioned binary cache retains typed source fragments, construction kinds, helper declarations and explicit inline expressions, not runtime descriptors.
+When upgrading to fragment format 7, perform a full clean rebuild. Remove the affected class output, generated sources, sibling `.fusion-<output>` state and any corresponding external work directory partition before recompiling all sources.
 Only the current cache format is accepted; incompatible or corrupt data produces clean-rebuild guidance instead of speculative migration.
 Cache persistence writes a temporary file beside the cache, replaces the cache and cleans up the temporary file.
 Holder retirement, fragment persistence and root-module publication are not one filesystem transaction.
@@ -185,7 +191,8 @@ Physical ownership keys are build-only and are excluded from the final content d
 Origin manifests, holder inventories and generated-module inventory remain beside class output rather than inside it.
 The emitter can inspect known holder outputs when inventory state is missing, including guarding inline-only module output through its external module inventory.
 Missing required origins or state produce a full-clean-rebuild error rather than silently omitting unseen beans or listeners.
-Obsolete processor-owned holder sources and class files are deleted without deleting business classes.
+Before retiring nested JSON classes, the processor checks each recorded binary name against the previous holder and module inventories.
+An unknown owner requires a clean rebuild instead of deleting the file.
 Generated sources, class output and work state must be cleaned together when a full rebuild is required.
 
 Composition waits for source-producing processing rounds to settle before emitting owners and the module.

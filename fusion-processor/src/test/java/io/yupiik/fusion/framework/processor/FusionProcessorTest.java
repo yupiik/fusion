@@ -1705,7 +1705,7 @@ class FusionProcessorTest {
     void jsonGeneratedCodec(@TempDir final Path work) throws IOException {
         final var compiler = new Compiler(work, "JsonOthersOrder").assertCompiles(0);
         try (final var loader = new CompilationClassLoader(compiler.getClasses())) {
-            final var codec = (MetadataJsonCodec<?>) GeneratedFactories.invoke(loader, "test.p", "JsonOthersOrder$OthersFirst$FusionJsonCodec", JsonCodec.class);
+            final var codec = GeneratedFactories.invoke(loader, "test.p", "JsonOthersOrder$OthersFirst$FusionJsonCodec", JsonCodec.class);
             assertEquals(loader.loadClass("test.p.JsonOthersOrder$OthersFirst"), codec.type());
             assertEquals(2, ((Object[]) codecMetadata(codec, "readFields")).length);
             assertEquals(2, ((Object[]) codecMetadata(codec, "writeFields")).length);
@@ -1850,7 +1850,7 @@ class FusionProcessorTest {
             assertEquals(Map.of("visibleBoolean", true, "visibleInt", new BigDecimal("5"),
                             "visibleLong", new BigDecimal("7"), "visibleDouble", new BigDecimal("1.5")),
                     mapper.fromString(Object.class, json));
-            final var codec = (MetadataJsonCodec<?>) GeneratedFactories.invoke(model.getClassLoader(), "test.p", "JsonIgnoreModel$AllPrimitives$FusionJsonCodec", JsonCodec.class);
+            final var codec = GeneratedFactories.invoke(model.getClassLoader(), "test.p", "JsonIgnoreModel$AllPrimitives$FusionJsonCodec", JsonCodec.class);
             assertEquals(model, codec.type());
             // Retain the old generated metadata size contract: all constructor slots are
             // represented for reading, but ignored names are neither matched nor written.
@@ -1862,14 +1862,23 @@ class FusionProcessorTest {
         });
     }
 
-    private static Object codecMetadata(final MetadataJsonCodec<?> codec, final String name) {
-        try {
-            final var field = MetadataJsonCodec.class.getDeclaredField(name);
-            field.setAccessible(true);
-            return field.get(codec);
-        } catch (final ReflectiveOperationException e) {
-            return fail(e);
+    private static Object codecMetadata(final JsonCodec<?> codec, final String name) {
+        for (final var nested : codec.getClass().getEnclosingClass().getDeclaredClasses()) {
+            for (final var metadata : nested.getDeclaredFields()) {
+                if (metadata.getType() == MetadataJsonCodec.class &&
+                        ((java.lang.reflect.ParameterizedType) metadata.getGenericType()).getActualTypeArguments()[0].equals(codec.type())) {
+                    try {
+                        metadata.setAccessible(true);
+                        final var field = MetadataJsonCodec.class.getDeclaredField(name);
+                        field.setAccessible(true);
+                        return field.get(metadata.get(null));
+                    } catch (final ReflectiveOperationException e) {
+                        return fail(e);
+                    }
+                }
+            }
         }
+        return fail("No shared metadata for " + codec.type());
     }
 
     @Test

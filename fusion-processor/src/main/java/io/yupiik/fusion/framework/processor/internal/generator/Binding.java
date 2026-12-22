@@ -21,7 +21,7 @@ import java.util.List;
  * A source fragment, not a generated class. The result's name is its stable identity and ordering key.
  * Direct factory expressions contain typed callbacks and $callback{operation} helper references.
  * Direct helper calls use $helper{operation}; method declarations use $method.
- * These exact tokens, $factory{stableId}, and the $method_ helper prefix are reserved outside Java literals/comments.
+ * These tokens, $factory{stableId}, $codecFactory{stableId}, $json{role} and the $method_ helper prefix are reserved outside Java literals/comments.
  * Other dollar-containing Java identifiers are business identifiers and are left unchanged.
  * Registration type is a source type (for example FusionBean<?>), not the business type.
  * A null kind means standalone factory only; bean/listener kinds are registered in the module.
@@ -30,7 +30,18 @@ import java.util.List;
  * There is no standalone facade or runtime identity registry; owner names and helper ordinals are not contracts.
  */
 public record Binding(String packageName, String kind, String registrationType,
-                      String factoryExpression, List<Method> methods) {
+                      String factoryExpression, List<Method> methods, Construction construction) {
+    public enum Construction { STANDARD, RECORD_CODEC }
+
+    public Binding(final String packageName, final String kind, final String registrationType,
+                   final String factoryExpression, final List<Method> methods) {
+        this(packageName, kind, registrationType, factoryExpression, methods, Construction.STANDARD);
+    }
+
+    public boolean isRecordCodec() {
+        return construction == Construction.RECORD_CODEC;
+    }
+
     public Binding {
         methods = List.copyOf(methods);
     }

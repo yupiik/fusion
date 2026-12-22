@@ -17,7 +17,7 @@ The newer build JDK requirement does not imply that applications must run on Jav
 
 == Generated implementation classes and manual construction
 
-The 1.3 processor no longer emits per-model implementation classes such as `X$FusionJsonCodec`, `X$FusionConfigurationFactory`, `X$FusionPersistenceEntity` and `X$FusionBean`.
+The 1.3 processor no longer emits public per-model implementation classes such as `X$FusionJsonCodec`, `X$FusionConfigurationFactory`, `X$FusionPersistenceEntity` and `X$FusionBean`.
 Compact generated modules and package binding holders use shared runtime adapters instead.
 Application source that directly constructs or extends these former generated classes must be migrated when recompiled; this is distinct from running already compiled 1.2.x-generated code on the 1.3 runtime.
 The latter remains supported, but does not restore the old generated source API in a fresh compilation.
@@ -104,6 +104,8 @@ Shutdown drains a bounded snapshot for at most five seconds; direct writes to th
 See the operator guide for controller lifecycle and callback-failure behavior rather than assuming an unbounded shutdown drain.
 
 == Incremental compiler work directory
+
+Fragment format 7 is incompatible with earlier caches. Clean the affected output, generated sources and processor state together before compiling all sources.
 
 An explicit `-Afusion.workdir` participates in processor incremental state, not runtime configuration.
 Review xref:setup.adoc[setup's compilation-output isolation rules] and xref:processor-internals.adoc[the incremental-state contract] before sharing compiler arguments between main compilation, test compilation and IDE partial builds.
