@@ -17,6 +17,7 @@ package io.yupiik.fusion.kubernetes.client.internal;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.StringReader;
@@ -34,15 +35,20 @@ import java.util.Objects;
 import java.util.stream.Stream;
 
 public final class PrivateKeyReader {
+    private static final byte[] PKCS8_VERSION = {0x02, 0x01, 0x00};
+    private static final byte[] EC_PUBLIC_KEY_OID = {0x06, 0x07, 0x2A, (byte) 0x86, 0x48, (byte) 0xCE, 0x3D, 0x02, 0x01}; // 1.2.840.10045.2.1
+
     private PrivateKeyReader() {
         // no-op
     }
 
     public static PrivateKey readPrivateKey(final String pem) throws IOException {
         return readPEMObjects(pem).stream()
+                // ignore the other blocks, "openssl ecparam -genkey" writes "EC PARAMETERS" before the key for example
+                .filter(object -> PEMType.fromBegin(object.beginMarker()) != null)
                 .map(object -> switch (PEMType.fromBegin(object.beginMarker())) {
                     case PRIVATE_KEY_PKCS1 -> rsaPrivateKeyFromPKCS1(object.derBytes());
-                    case PRIVATE_EC_KEY_PKCS8 -> ecPrivateKeyFromPKCS8(object.derBytes());
+                    case PRIVATE_EC_KEY_SEC1 -> ecPrivateKeyFromSEC1(object.derBytes());
                     case PRIVATE_KEY_PKCS8 -> {
                         try {
                             yield rsaPrivateKeyFromPKCS8(object.derBytes());
@@ -58,7 +64,7 @@ public final class PrivateKeyReader {
                 })
                 .filter(Objects::nonNull)
                 .findFirst()
-                .orElseThrow(() -> new IllegalArgumentException("Invalid key: " + pem));
+                .orElseThrow(() -> new IllegalArgumentException("Invalid key: no supported private key found"));
     }
 
     private static PrivateKey rsaPrivateKeyFromPKCS8(final byte[] pkcs8) {
@@ -97,6 +103,63 @@ public final class PrivateKeyReader {
                 derReader.read().getInteger(),
                 derReader.read().getInteger(),
                 derReader.read().getInteger());
+    }
+
+    // the JDK only reads PKCS#8 (RFC 5958) so wrap the SEC1 (RFC 5915) structure in a PrivateKeyInfo
+    private static PrivateKey ecPrivateKeyFromSEC1(final byte[] sec1) {
+        try {
+            final var sequence = new DerReader(sec1).read();
+            if (sequence.type() != DerReader.SEQUENCE) {
+                throw new IllegalArgumentException("Invalid DER: not a sequence");
+            }
+
+            final var derReader = sequence.getParser();
+            derReader.read(); // version
+            if (derReader.read().type() == DerReader.SEQUENCE) { // algorithm and not the key: already PKCS#8 despite the marker
+                return ecPrivateKeyFromPKCS8(sec1);
+            }
+            return ecPrivateKeyFromPKCS8(der(
+                    DerReader.CONSTRUCTED | DerReader.SEQUENCE,
+                    PKCS8_VERSION,
+                    der(DerReader.CONSTRUCTED | DerReader.SEQUENCE, EC_PUBLIC_KEY_OID, readCurveOid(derReader)),
+                    der(DerReader.OCTET_STRING, sec1)));
+        } catch (final IOException e) {
+            throw new IllegalArgumentException(e);
+        }
+    }
+
+    private static byte[] readCurveOid(final DerReader derReader) throws IOException {
+        while (derReader.hasNext()) {
+            final var object = derReader.read();
+            if (object.tag() == DerReader.EC_PARAMETERS) {
+                final var curve = object.getParser().read();
+                if (curve.tag() == DerReader.OBJECT_IDENTIFIER) {
+                    return der(DerReader.OBJECT_IDENTIFIER, curve.value());
+                }
+                break; // explicit parameters, not supported by the JDK
+            }
+        }
+        throw new IllegalArgumentException("Missing EC curve OID in SEC1 private key");
+    }
+
+    private static byte[] der(final int tag, final byte[]... contents) {
+        final var value = new ByteArrayOutputStream();
+        for (final var content : contents) {
+            value.writeBytes(content);
+        }
+
+        final int length = value.size();
+        final var out = new ByteArrayOutputStream();
+        out.write(tag);
+        if (length > 0xFF) {
+            out.write(0x82);
+            out.write(length >> 8);
+        } else if (length > 0x7F) {
+            out.write(0x81);
+        }
+        out.write(length);
+        out.writeBytes(value.toByteArray());
+        return out.toByteArray();
     }
 
     private static PrivateKey ecPrivateKeyFromPKCS8(final byte[] pkcs8) {
@@ -159,12 +222,19 @@ public final class PrivateKeyReader {
     private static class DerReader {
         private final static int CONSTRUCTED = 0x20;
         private final static int INTEGER = 0x02;
+        private final static int OCTET_STRING = 0x04;
+        private final static int OBJECT_IDENTIFIER = 0x06;
         private final static int SEQUENCE = 0x10;
+        private final static int EC_PARAMETERS = 0xA0; // [0] in SEC1 ECPrivateKey
 
         private final InputStream in;
 
         private DerReader(final byte[] bytes) {
             in = new ByteArrayInputStream(bytes);
+        }
+
+        private boolean hasNext() throws IOException {
+            return in.available() > 0;
         }
 
         private Asn1Object read() throws IOException {
@@ -208,7 +278,7 @@ public final class PrivateKeyReader {
 
     private enum PEMType {
         PRIVATE_KEY_PKCS1("-----BEGIN RSA PRIVATE KEY-----"),
-        PRIVATE_EC_KEY_PKCS8("-----BEGIN EC PRIVATE KEY-----"),
+        PRIVATE_EC_KEY_SEC1("-----BEGIN EC PRIVATE KEY-----"),
         PRIVATE_KEY_PKCS8("-----BEGIN PRIVATE KEY-----");
 
         private final String beginMarker;
