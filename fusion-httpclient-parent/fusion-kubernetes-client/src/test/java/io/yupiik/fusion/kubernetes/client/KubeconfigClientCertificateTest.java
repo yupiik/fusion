@@ -45,8 +45,24 @@ class KubeconfigClientCertificateTest {
     @Test
     void ecSec1ClientKey(@TempDir final Path work) throws Exception { // k3s like kubeconfig
         final var certificate = load("/keys/ec-prime256v1-certificate.pem");
+        assertClientCertificate(work, certificate, certificate);
+    }
+
+    @Test
+    void intermediateCertificate(@TempDir final Path work) throws Exception { // the server only knows the root
+        assertClientCertificate(work, load("/keys/chain-root.pem"), load("/keys/chain-client.pem") + load("/keys/chain-intermediate.pem"));
+    }
+
+    @Test
+    void unrelatedCertificateIsIgnored(@TempDir final Path work) throws Exception {
+        assertClientCertificate(
+                work, load("/keys/chain-root.pem"),
+                load("/keys/chain-client.pem") + load("/test.pem") + load("/keys/chain-intermediate.pem"));
+    }
+
+    private void assertClientCertificate(final Path work, final String trusted, final String certificate) throws Exception {
         final var server = HttpsServer.create(new InetSocketAddress("localhost", 0), 0);
-        server.setHttpsConfigurator(new HttpsConfigurator(serverContext(certificate)) {
+        server.setHttpsConfigurator(new HttpsConfigurator(serverContext(trusted)) {
             @Override
             public void configure(final HttpsParameters params) {
                 final var parameters = getSSLContext().getDefaultSSLParameters();
@@ -96,7 +112,7 @@ class KubeconfigClientCertificateTest {
         }
     }
 
-    private SSLContext serverContext(final String clientCertificate) throws Exception {
+    private SSLContext serverContext(final String trustedCertificate) throws Exception {
         final var keys = KeyStore.getInstance("PKCS12");
         try (final var p12 = requireNonNull(getClass().getResourceAsStream("/test.p12"))) {
             keys.load(p12, "changeit".toCharArray());
@@ -106,8 +122,8 @@ class KubeconfigClientCertificateTest {
 
         final var trusted = KeyStore.getInstance("PKCS12");
         trusted.load(null, null);
-        trusted.setCertificateEntry("client", CertificateFactory.getInstance("X.509")
-                .generateCertificate(new ByteArrayInputStream(clientCertificate.getBytes(UTF_8))));
+        trusted.setCertificateEntry("trusted", CertificateFactory.getInstance("X.509")
+                .generateCertificate(new ByteArrayInputStream(trustedCertificate.getBytes(UTF_8))));
         final var tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         tmf.init(trusted);
 
