@@ -36,7 +36,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-class PemTest {
+class PemReaderTest {
+    private final PemReader reader = new PemReader();
+
     @ParameterizedTest
     @ValueSource(strings = {"prime256v1", "secp384r1", "secp521r1"})
     void ecSec1(final String curve) throws IOException {
@@ -67,12 +69,12 @@ class PemTest {
 
     @Test
     void rsa() throws IOException {
-        final var pkcs1 = assertInstanceOf(RSAPrivateCrtKey.class, Pem.privateKey(load("rsa-pkcs1.pem")));
-        assertEquals(pkcs1, Pem.privateKey(load("rsa-pkcs8.pem")));
+        final var pkcs1 = assertInstanceOf(RSAPrivateCrtKey.class, reader.privateKey(load("rsa-pkcs1.pem")));
+        assertEquals(pkcs1, reader.privateKey(load("rsa-pkcs8.pem")));
 
-        final var publicKey = assertInstanceOf(RSAPublicKey.class, Pem.publicKey(load("rsa-public.pem")));
+        final var publicKey = assertInstanceOf(RSAPublicKey.class, reader.publicKey(load("rsa-public.pem")));
         assertEquals(pkcs1.getModulus(), publicKey.getModulus());
-        assertEquals(publicKey, Pem.publicKey(load("rsa-public-pkcs1.pem")));
+        assertEquals(publicKey, reader.publicKey(load("rsa-public-pkcs1.pem")));
     }
 
     @Test
@@ -87,14 +89,14 @@ class PemTest {
         for (final var pem : List.of(
                 pem("PRIVATE KEY", keys.getPrivate().getEncoded()),
                 Base64.getEncoder().encodeToString(keys.getPrivate().getEncoded()))) {
-            final var key = Pem.privateKey(pem);
+            final var key = reader.privateKey(pem);
             assertEquals(algorithm, key.getAlgorithm());
             assertEquals(keys.getPrivate(), key);
         }
         for (final var pem : List.of(
                 pem("PUBLIC KEY", keys.getPublic().getEncoded()),
                 Base64.getEncoder().encodeToString(keys.getPublic().getEncoded()))) {
-            assertEquals(keys.getPublic(), Pem.publicKey(pem));
+            assertEquals(keys.getPublic(), reader.publicKey(pem));
         }
     }
 
@@ -108,11 +110,11 @@ class PemTest {
     @Test
     void encrypted() throws IOException {
         final var pem = load("ec-prime256v1-encrypted.pem");
-        assertEquals(Pem.privateKey(load("ec-prime256v1-pkcs8.pem")), Pem.privateKey(pem, "changeit".toCharArray()));
+        assertEquals(reader.privateKey(load("ec-prime256v1-pkcs8.pem")), reader.privateKey(pem, "changeit".toCharArray()));
         assertError("Encrypted private key, a password is required", pem);
         assertEquals(
                 "Can't decrypt the private key",
-                assertThrows(IllegalArgumentException.class, () -> Pem.privateKey(pem, "wrong".toCharArray())).getMessage());
+                assertThrows(IllegalArgumentException.class, () -> reader.privateKey(pem, "wrong".toCharArray())).getMessage());
         assertError("Unsupported legacy PEM encryption (DEK-Info), convert the key to PKCS#8", """
                 -----BEGIN RSA PRIVATE KEY-----
                 Proc-Type: 4,ENCRYPTED
@@ -128,17 +130,37 @@ class PemTest {
     void invalidDer(final String hex) {
         final var der = HexFormat.of().parseHex(hex);
         for (final var type : List.of("PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY")) {
-            assertThrows(IllegalArgumentException.class, () -> Pem.privateKey(pem(type, der)), type);
+            assertThrows(IllegalArgumentException.class, () -> reader.privateKey(pem(type, der)), type);
         }
-        assertThrows(IllegalArgumentException.class, () -> Pem.publicKey(pem("PUBLIC KEY", der)));
+        assertThrows(IllegalArgumentException.class, () -> reader.publicKey(pem("PUBLIC KEY", der)));
     }
 
     @Test
     void contentDoesNotLeakInErrors() {
         final var pem = "-----BEGIN PRIVATE KEY-----\nc2VjcmV0\n"; // no end
-        final var error = assertThrows(IllegalArgumentException.class, () -> Pem.privateKey(pem));
-        assertEquals("No supported private key found", error.getMessage());
-        assertFalse(assertThrows(IllegalArgumentException.class, () -> Pem.publicKey(pem)).getMessage().contains("c2VjcmV0"));
+        final var error = assertThrows(IllegalArgumentException.class, () -> reader.privateKey(pem));
+        assertEquals("Invalid PEM: incomplete block", error.getMessage());
+        assertFalse(assertThrows(IllegalArgumentException.class, () -> reader.publicKey(pem)).getMessage().contains("c2VjcmV0"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "-----BEGIN PRIVATE KEY",
+            "-----BEGIN PRIVATE KEY-----\nc2VjcmV0\n-----END PRIVATE KEY",
+            "-----BEGIN PRIVATE KEY-----\nc2VjcmV0\n-----END PUBLIC KEY-----\n",
+            "-----BEGIN PRIVATE KEY-----\nc2VjcmV0\n-----BEGIN PRIVATE KEY-----\nc2VjcmV0\n-----END PRIVATE KEY-----\n"
+    })
+    void incompleteBlock(final String pem) {
+        assertError("Invalid PEM: incomplete block", pem);
+        assertThrows(IllegalArgumentException.class, () -> reader.certificates(pem));
+    }
+
+    @Test
+    void noKey() throws IOException {
+        assertError("No supported private key found", load("certificate-1.pem"));
+        assertEquals(
+                "No supported public key found",
+                assertThrows(IllegalArgumentException.class, () -> reader.publicKey(load("certificate-1.pem"))).getMessage());
     }
 
     @Test
@@ -147,28 +169,28 @@ class PemTest {
         final var other = load("certificate-2.pem");
         assertEquals(
                 List.of("CN=1", "CN=2"),
-                Pem.certificates("some text\r\n" + client.replace("\n", "\r\n") + load("rsa-public.pem") + other).stream()
+                reader.certificates("some text\r\n" + client.replace("\n", "\r\n") + load("rsa-public.pem") + other).stream()
                         .map(it -> it.getSubjectX500Principal().getName())
                         .toList());
-        assertEquals(List.of(), Pem.certificates(""));
-        assertThrows(IllegalArgumentException.class, () -> Pem.certificates(pem("CERTIFICATE", new byte[]{1})));
+        assertEquals(List.of(), reader.certificates(""));
+        assertThrows(IllegalArgumentException.class, () -> reader.certificates(pem("CERTIFICATE", new byte[]{1})));
     }
 
     @Test
     void blocks() {
-        final var blocks = Pem.blocks("  -----BEGIN custom-----\n  c2Vj\n  cmV0\n  -----END custom-----\n");
+        final var blocks = reader.blocks("  -----BEGIN custom-----\n  c2Vj\n  cmV0\n  -----END custom-----\n");
         assertEquals(1, blocks.size());
         assertEquals("CUSTOM", blocks.get(0).type());
         assertEquals("secret", new String(blocks.get(0).der(), UTF_8));
     }
 
     private void assertError(final String message, final String pem) {
-        assertEquals(message, assertThrows(IllegalArgumentException.class, () -> Pem.privateKey(pem)).getMessage());
+        assertEquals(message, assertThrows(IllegalArgumentException.class, () -> reader.privateKey(pem)).getMessage());
     }
 
     private void assertSameEcKey(final String curve, final String pem) throws IOException {
-        final var expected = assertInstanceOf(ECPrivateKey.class, Pem.privateKey(load("ec-" + curve + "-pkcs8.pem")));
-        final var actual = assertInstanceOf(ECPrivateKey.class, Pem.privateKey(pem));
+        final var expected = assertInstanceOf(ECPrivateKey.class, reader.privateKey(load("ec-" + curve + "-pkcs8.pem")));
+        final var actual = assertInstanceOf(ECPrivateKey.class, reader.privateKey(pem));
         assertEquals(expected.getS(), actual.getS());
         assertEquals(expected.getParams().getCurve(), actual.getParams().getCurve());
     }

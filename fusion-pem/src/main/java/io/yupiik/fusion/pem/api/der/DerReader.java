@@ -13,34 +13,31 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-package io.yupiik.fusion.pem.internal;
+package io.yupiik.fusion.pem.api.der;
 
-import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
 
 /**
- * Minimal DER reader/writer, limited to what the key formats need.
+ * Reads the DER elements of a buffer, in order. Invalid contents fail with an {@link IllegalArgumentException}.
+ * An instance is stateful and not thread safe.
  */
-final class Der {
-    static final int INTEGER = 0x02;
-    static final int BIT_STRING = 0x03;
-    static final int OCTET_STRING = 0x04;
-    static final int OBJECT_IDENTIFIER = 0x06;
-    static final int SEQUENCE = 0x30;
-    static final int CONTEXT_0 = 0xA0;
-
+public class DerReader {
     private final byte[] bytes;
     private int position;
 
-    Der(final byte[] bytes) {
+    public DerReader(final byte[] bytes) {
         this.bytes = bytes;
     }
 
-    boolean hasNext() {
+    public boolean hasNext() {
         return position < bytes.length;
     }
 
-    Element read(final int expectedTag) {
+    /**
+     * @param expectedTag the tag the next element must have.
+     * @return the next element.
+     */
+    public DerElement read(final int expectedTag) {
         final var element = read();
         if (element.tag() != expectedTag) {
             throw new IllegalArgumentException("Invalid DER: expected tag " + expectedTag + " but got " + element.tag());
@@ -48,7 +45,10 @@ final class Der {
         return element;
     }
 
-    Element read() {
+    /**
+     * @return the next element.
+     */
+    public DerElement read() {
         final int tag = next();
         final int length = length();
         if (length < 0 || length > bytes.length - position) {
@@ -56,7 +56,7 @@ final class Der {
         }
         final var value = Arrays.copyOfRange(bytes, position, position + length);
         position += length;
-        return new Element(tag, value);
+        return new DerElement(tag, value);
     }
 
     private int length() {
@@ -80,33 +80,5 @@ final class Der {
             throw new IllegalArgumentException("Invalid DER: unexpected end");
         }
         return bytes[position++] & 0xFF;
-    }
-
-    static byte[] write(final int tag, final byte[]... contents) {
-        final var value = new ByteArrayOutputStream();
-        for (final var content : contents) {
-            value.writeBytes(content);
-        }
-
-        final int length = value.size();
-        final var out = new ByteArrayOutputStream();
-        out.write(tag);
-        if (length < 0x80) {
-            out.write(length);
-        } else {
-            final int size = (Integer.SIZE - Integer.numberOfLeadingZeros(length) + 7) / 8;
-            out.write(0x80 | size);
-            for (int i = size - 1; i >= 0; i--) {
-                out.write(length >> (8 * i));
-            }
-        }
-        out.writeBytes(value.toByteArray());
-        return out.toByteArray();
-    }
-
-    record Element(int tag, byte[] value) {
-        Der content() {
-            return new Der(value);
-        }
     }
 }

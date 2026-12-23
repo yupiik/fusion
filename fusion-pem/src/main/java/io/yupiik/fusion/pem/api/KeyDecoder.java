@@ -13,7 +13,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-package io.yupiik.fusion.pem.internal;
+package io.yupiik.fusion.pem.api;
+
+import io.yupiik.fusion.pem.api.der.DerReader;
+import io.yupiik.fusion.pem.api.der.DerTag;
+import io.yupiik.fusion.pem.api.der.DerWriter;
 
 import javax.crypto.Cipher;
 import javax.crypto.EncryptedPrivateKeyInfo;
@@ -29,22 +33,22 @@ import java.security.spec.X509EncodedKeySpec;
 import java.util.HexFormat;
 
 /**
+ * Converts DER encoded keys to JDK keys.
  * The JDK only reads PKCS#8 (private) and X.509 (public) keys, both naming their algorithm, so the other formats are wrapped in them.
+ * Invalid contents fail with an {@link IllegalArgumentException}. It is thread safe.
  */
-public final class KeyDecoder {
-    private static final byte[] VERSION_0 = {Der.INTEGER, 0x01, 0x00};
-    private static final byte[] NULL = {0x05, 0x00};
+public class KeyDecoder {
+    private static final byte[] VERSION_0 = {DerTag.INTEGER, 0x01, 0x00};
+    private static final byte[] NULL = {DerTag.NULL, 0x00};
     private static final byte[] RSA = HexFormat.of().parseHex("2a864886f70d010101"); // 1.2.840.113549.1.1.1
     private static final byte[] EC = HexFormat.of().parseHex("2a8648ce3d0201"); // 1.2.840.10045.2.1
 
-    private KeyDecoder() {
-        // no-op
-    }
+    private final DerWriter writer = new DerWriter();
 
-    public static PrivateKey pkcs8(final byte[] der) {
+    public PrivateKey pkcs8(final byte[] der) {
         // PrivateKeyInfo ::= SEQUENCE { version INTEGER, algorithm SEQUENCE { OID, parameters }, privateKey OCTET STRING }
-        final var content = new Der(der).read(Der.SEQUENCE).content();
-        content.read(Der.INTEGER);
+        final var content = new DerReader(der).read(DerTag.SEQUENCE).content();
+        content.read(DerTag.INTEGER);
         final var algorithm = algorithm(content);
         try {
             return KeyFactory.getInstance(algorithm).generatePrivate(new PKCS8EncodedKeySpec(der));
@@ -53,9 +57,9 @@ public final class KeyDecoder {
         }
     }
 
-    public static PublicKey x509(final byte[] der) {
+    public PublicKey x509(final byte[] der) {
         // SubjectPublicKeyInfo ::= SEQUENCE { algorithm SEQUENCE { OID, parameters }, publicKey BIT STRING }
-        final var algorithm = algorithm(new Der(der).read(Der.SEQUENCE).content());
+        final var algorithm = algorithm(new DerReader(der).read(DerTag.SEQUENCE).content());
         try {
             return KeyFactory.getInstance(algorithm).generatePublic(new X509EncodedKeySpec(der));
         } catch (final GeneralSecurityException e) {
@@ -63,36 +67,36 @@ public final class KeyDecoder {
         }
     }
 
-    public static PrivateKey pkcs1(final byte[] der) {
-        return pkcs8(Der.write(
-                Der.SEQUENCE,
+    public PrivateKey pkcs1(final byte[] der) {
+        return pkcs8(writer.write(
+                DerTag.SEQUENCE,
                 VERSION_0,
-                Der.write(Der.SEQUENCE, Der.write(Der.OBJECT_IDENTIFIER, RSA), NULL),
-                Der.write(Der.OCTET_STRING, der)));
+                writer.write(DerTag.SEQUENCE, writer.write(DerTag.OBJECT_IDENTIFIER, RSA), NULL),
+                writer.write(DerTag.OCTET_STRING, der)));
     }
 
-    public static PublicKey pkcs1Public(final byte[] der) {
-        return x509(Der.write(
-                Der.SEQUENCE,
-                Der.write(Der.SEQUENCE, Der.write(Der.OBJECT_IDENTIFIER, RSA), NULL),
-                Der.write(Der.BIT_STRING, new byte[]{0x00}, der))); // no unused bit
+    public PublicKey pkcs1Public(final byte[] der) {
+        return x509(writer.write(
+                DerTag.SEQUENCE,
+                writer.write(DerTag.SEQUENCE, writer.write(DerTag.OBJECT_IDENTIFIER, RSA), NULL),
+                writer.write(DerTag.BIT_STRING, new byte[]{0x00}, der))); // no unused bit
     }
 
-    public static PrivateKey sec1(final byte[] der) {
+    public PrivateKey sec1(final byte[] der) {
         // ECPrivateKey ::= SEQUENCE { version INTEGER, privateKey OCTET STRING, [0] parameters OPTIONAL, [1] publicKey OPTIONAL }
-        final var content = new Der(der).read(Der.SEQUENCE).content();
-        content.read(Der.INTEGER);
-        if (content.read().tag() == Der.SEQUENCE) { // algorithm and not the key: already PKCS#8 despite the marker
+        final var content = new DerReader(der).read(DerTag.SEQUENCE).content();
+        content.read(DerTag.INTEGER);
+        if (content.read().tag() == DerTag.SEQUENCE) { // algorithm and not the key: already PKCS#8 despite the marker
             return pkcs8(der);
         }
-        return pkcs8(Der.write(
-                Der.SEQUENCE,
+        return pkcs8(writer.write(
+                DerTag.SEQUENCE,
                 VERSION_0,
-                Der.write(Der.SEQUENCE, Der.write(Der.OBJECT_IDENTIFIER, EC), Der.write(Der.OBJECT_IDENTIFIER, curve(content))),
-                Der.write(Der.OCTET_STRING, der)));
+                writer.write(DerTag.SEQUENCE, writer.write(DerTag.OBJECT_IDENTIFIER, EC), writer.write(DerTag.OBJECT_IDENTIFIER, curve(content))),
+                writer.write(DerTag.OCTET_STRING, der)));
     }
 
-    public static PrivateKey encryptedPkcs8(final byte[] der, final char[] password) {
+    public PrivateKey encryptedPkcs8(final byte[] der, final char[] password) {
         if (password == null) {
             throw new IllegalArgumentException("Encrypted private key, a password is required");
         }
@@ -115,12 +119,12 @@ public final class KeyDecoder {
         }
     }
 
-    private static byte[] curve(final Der sec1) {
+    private byte[] curve(final DerReader sec1) {
         while (sec1.hasNext()) {
             final var element = sec1.read();
-            if (element.tag() == Der.CONTEXT_0) {
+            if (element.tag() == DerTag.CONTEXT_0) {
                 final var parameters = element.content().read();
-                if (parameters.tag() == Der.OBJECT_IDENTIFIER) {
+                if (parameters.tag() == DerTag.OBJECT_IDENTIFIER) {
                     return parameters.value();
                 }
                 break; // explicit parameters, not supported by the JDK
@@ -129,8 +133,8 @@ public final class KeyDecoder {
         throw new IllegalArgumentException("Missing EC curve OID in SEC1 private key");
     }
 
-    private static String algorithm(final Der der) {
-        final var oid = HexFormat.of().formatHex(der.read(Der.SEQUENCE).content().read(Der.OBJECT_IDENTIFIER).value());
+    private String algorithm(final DerReader der) {
+        final var oid = HexFormat.of().formatHex(der.read(DerTag.SEQUENCE).content().read(DerTag.OBJECT_IDENTIFIER).value());
         return switch (oid) {
             case "2a864886f70d010101" -> "RSA";
             case "2a8648ce3d0201" -> "EC";

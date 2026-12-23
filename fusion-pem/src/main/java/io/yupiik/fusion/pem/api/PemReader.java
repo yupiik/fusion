@@ -15,8 +15,6 @@
  */
 package io.yupiik.fusion.pem.api;
 
-import io.yupiik.fusion.pem.internal.KeyDecoder;
-
 import java.io.ByteArrayInputStream;
 import java.security.PrivateKey;
 import java.security.PublicKey;
@@ -27,31 +25,55 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
-import java.util.regex.Pattern;
 
 /**
  * Reads PEM contents. Invalid contents fail with an {@link IllegalArgumentException} which never contains the PEM itself.
+ * It is thread safe.
  */
-public final class Pem {
-    private static final Pattern BLOCK = Pattern.compile("-----BEGIN ([^-\\r\\n]+)-----(.*?)-----END \\1-----", Pattern.DOTALL);
+public class PemReader {
+    private static final String BEGIN = "-----BEGIN ";
+    private static final String END = "-----END ";
+    private static final String BOUNDARY = "-----";
 
-    private Pem() {
-        // no-op
+    private final KeyDecoder decoder;
+
+    public PemReader() {
+        this(new KeyDecoder());
+    }
+
+    public PemReader(final KeyDecoder decoder) {
+        this.decoder = decoder;
     }
 
     /**
      * @param pem the PEM content, text around the blocks is ignored.
      * @return all the blocks, in order.
      */
-    public static List<PemBlock> blocks(final String pem) {
+    public List<PemBlock> blocks(final String pem) {
         final var blocks = new ArrayList<PemBlock>();
-        final var matcher = BLOCK.matcher(pem);
-        while (matcher.find()) {
-            final var content = matcher.group(2);
+        int from = 0;
+        int begin;
+        while ((begin = pem.indexOf(BEGIN, from)) >= 0) {
+            final int typeStart = begin + BEGIN.length();
+            final int typeEnd = pem.indexOf(BOUNDARY, typeStart);
+            if (typeEnd < 0) {
+                throw new IllegalArgumentException("Invalid PEM: incomplete block");
+            }
+
+            final var type = pem.substring(typeStart, typeEnd);
+            final int contentStart = typeEnd + BOUNDARY.length();
+            final int contentEnd = pem.indexOf(BOUNDARY, contentStart); // base64 does not use dashes so it must be the end of this block
+            final var end = END + type + BOUNDARY;
+            if (contentEnd < 0 || !pem.startsWith(end, contentEnd)) {
+                throw new IllegalArgumentException("Invalid PEM: incomplete block");
+            }
+
+            final var content = pem.substring(contentStart, contentEnd);
             if (content.contains("DEK-Info:")) {
                 throw new IllegalArgumentException("Unsupported legacy PEM encryption (DEK-Info), convert the key to PKCS#8");
             }
-            blocks.add(new PemBlock(matcher.group(1).strip().toUpperCase(Locale.ROOT), decode(content)));
+            blocks.add(new PemBlock(type.strip().toUpperCase(Locale.ROOT), decode(content)));
+            from = contentEnd + end.length();
         }
         return blocks;
     }
@@ -60,7 +82,7 @@ public final class Pem {
      * @param pem a PEM containing a RSA (PKCS#1, PKCS#8), EC (SEC1, PKCS#8) or EdDSA (PKCS#8) private key, or a bare base64 PKCS#8 key.
      * @return the first private key.
      */
-    public static PrivateKey privateKey(final String pem) {
+    public PrivateKey privateKey(final String pem) {
         return privateKey(pem, null);
     }
 
@@ -69,20 +91,20 @@ public final class Pem {
      * @param password the password to use if the key is encrypted, ignored otherwise.
      * @return the first private key.
      */
-    public static PrivateKey privateKey(final String pem, final char[] password) {
+    public PrivateKey privateKey(final String pem, final char[] password) {
         if (isBare(pem)) {
-            return KeyDecoder.pkcs8(decode(pem));
+            return decoder.pkcs8(decode(pem));
         }
         for (final var block : blocks(pem)) {
             switch (block.type()) {
                 case "PRIVATE KEY":
-                    return KeyDecoder.pkcs8(block.der());
+                    return decoder.pkcs8(block.der());
                 case "RSA PRIVATE KEY":
-                    return KeyDecoder.pkcs1(block.der());
+                    return decoder.pkcs1(block.der());
                 case "EC PRIVATE KEY":
-                    return KeyDecoder.sec1(block.der());
+                    return decoder.sec1(block.der());
                 case "ENCRYPTED PRIVATE KEY":
-                    return KeyDecoder.encryptedPkcs8(block.der(), password);
+                    return decoder.encryptedPkcs8(block.der(), password);
                 default: // "openssl ecparam -genkey" writes "EC PARAMETERS" before the key for example
             }
         }
@@ -93,16 +115,16 @@ public final class Pem {
      * @param pem a PEM containing a RSA (PKCS#1, X.509), EC or EdDSA (X.509) public key, or a bare base64 X.509 SubjectPublicKeyInfo.
      * @return the first public key.
      */
-    public static PublicKey publicKey(final String pem) {
+    public PublicKey publicKey(final String pem) {
         if (isBare(pem)) {
-            return KeyDecoder.x509(decode(pem));
+            return decoder.x509(decode(pem));
         }
         for (final var block : blocks(pem)) {
             switch (block.type()) {
                 case "PUBLIC KEY":
-                    return KeyDecoder.x509(block.der());
+                    return decoder.x509(block.der());
                 case "RSA PUBLIC KEY":
-                    return KeyDecoder.pkcs1Public(block.der());
+                    return decoder.pkcs1Public(block.der());
                 default: // ignored
             }
         }
@@ -113,7 +135,7 @@ public final class Pem {
      * @param pem a PEM containing X.509 certificates.
      * @return all the certificates, in order, empty if there is none.
      */
-    public static List<X509Certificate> certificates(final String pem) {
+    public List<X509Certificate> certificates(final String pem) {
         try {
             final var factory = CertificateFactory.getInstance("X.509");
             final var certificates = new ArrayList<X509Certificate>();
@@ -128,11 +150,11 @@ public final class Pem {
         }
     }
 
-    private static boolean isBare(final String pem) {
-        return !pem.contains("-----");
+    private boolean isBare(final String pem) {
+        return !pem.contains(BOUNDARY);
     }
 
-    private static byte[] decode(final String base64) {
-        return Base64.getDecoder().decode(base64.replaceAll("\\s", ""));
+    private byte[] decode(final String base64) {
+        return Base64.getMimeDecoder().decode(base64);
     }
 }

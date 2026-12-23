@@ -15,7 +15,7 @@
  */
 package io.yupiik.fusion.jwt;
 
-import io.yupiik.fusion.pem.api.Pem;
+import io.yupiik.fusion.pem.api.PemReader;
 
 import java.security.PublicKey;
 
@@ -24,10 +24,13 @@ public class PublicKeyLoader {
         final var algorithm = switch (rawAlgo) {
             case "RSA", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512" -> "RSA";
             case "EC", "ES256", "ES384", "ES512" -> "EC";
-            case "OKP", "EdDSA" -> "EdDSA";
-            case "Ed25519", "Ed448" -> rawAlgo;
+            case "OKP", "EdDSA", "Ed25519", "Ed448" -> "EdDSA"; // Jws validates the curve
             default -> throw new IllegalArgumentException("Unsupported key algorithm: " + rawAlgo);
         };
-        return KeyAlgorithms.ensure(Pem.publicKey(pem), algorithm);
+        final var key = new PemReader().publicKey(pem);
+        if (!algorithm.equals(key.getAlgorithm())) {
+            throw new IllegalStateException("Expected a " + algorithm + " key but got a " + key.getAlgorithm() + " one");
+        }
+        return key;
     }
 }
