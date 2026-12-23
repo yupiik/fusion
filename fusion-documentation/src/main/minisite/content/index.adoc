@@ -99,6 +99,7 @@ NOTE: pages not linked here are the reference documentation for a specific modul
 | `fusion-tracing` | xref:tracing.adoc[Tracing] | Zipkin/OpenTelemetry oriented tracing for server and client.
 | `fusion-persistence` | xref:persistence.adoc[Persistence] | Reflectionless JDBC persistence with generated entity models.
 | `fusion-jwt` | xref:jwt.adoc[JWT] | JWT signing and validation.
+| `fusion-pem` | xref:pem.adoc[PEM] | Dependency-free PEM reader for keys and certificates.
 | `fusion-handlebars` | xref:handlebars.adoc[Handlebars] | Dependency-free Handlebars templating.
 | `fusion-cli` | xref:cli.adoc[CLI] | Compile time generated CLI commands and shell completion.
 | `fusion-kubernetes-operator-base` | xref:kubernetes-operator.adoc[Kubernetes Operator] | Backbone to build Kubernetes operators.

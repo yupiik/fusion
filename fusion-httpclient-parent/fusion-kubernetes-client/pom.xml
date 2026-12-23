@@ -46,6 +46,11 @@
   <dependencies>
     <dependency>
       <groupId>${project.groupId}</groupId>
+      <artifactId>fusion-pem</artifactId>
+      <version>${project.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>${project.groupId}</groupId>
       <artifactId>fusion-socks5-bridge</artifactId>
       <version>${project.version}</version>
     </dependency>

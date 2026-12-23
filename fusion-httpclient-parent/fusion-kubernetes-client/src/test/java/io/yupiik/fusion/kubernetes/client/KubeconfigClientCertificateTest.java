@@ -54,6 +54,19 @@ class KubeconfigClientCertificateTest {
     }
 
     @Test
+    void selfSignedRootInTheChain(@TempDir final Path work) throws Exception {
+        assertClientCertificate(
+                work, load("/keys/chain-root.pem"),
+                load("/keys/chain-client.pem") + load("/keys/chain-intermediate.pem") + load("/keys/chain-root.pem"));
+    }
+
+    @Test
+    void selfSignedFollowedByAnotherCertificate(@TempDir final Path work) throws Exception {
+        final var certificate = load("/keys/ec-prime256v1-certificate.pem");
+        assertClientCertificate(work, certificate, certificate + load("/keys/chain-root.pem") + certificate);
+    }
+
+    @Test
     void unrelatedCertificateIsIgnored(@TempDir final Path work) throws Exception {
         assertClientCertificate(
                 work, load("/keys/chain-root.pem"),

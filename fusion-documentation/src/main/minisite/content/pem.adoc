@@ -1,0 +1,54 @@
+= PEM
+:minisite-nav-prev-link: jwt.html
+:minisite-nav-prev-label: JWT
+:minisite-nav-next-link: http.html
+:minisite-nav-next-label: HTTP and APIs
+
+[abstract]
+Read private keys, public keys and X.509 certificates from PEM contents, only using the JDK.
+
+== Dependency
+
+`fusion-pem` has no dependency and does not need the Fusion container.
+It is already used by xref:jwt.adoc[JWT] and the xref:kubernetes-client.adoc[Kubernetes client].
+
+[source,xml]
+----
+<dependency>
+  <groupId>io.yupiik.fusion</groupId>
+  <artifactId>fusion-pem</artifactId>
+  <version>${fusion.version}</version>
+</dependency>
+----
+
+== Usage
+
+[source,java]
+----
+final PrivateKey key = Pem.privateKey(pem);
+final PrivateKey decrypted = Pem.privateKey(encryptedPem, password);
+final PublicKey publicKey = Pem.publicKey(pem);
+final List<X509Certificate> chain = Pem.certificates(pem);
+----
+
+`privateKey` and `publicKey` return the first key of the PEM and ignore the other blocks, the algorithm is read from the key itself.
+Check `getAlgorithm()` if you expect a particular one.
+`Pem.blocks(pem)` gives access to the raw blocks.
+
+== Supported formats
+
+[opts="header",cols="a,a"]
+|===
+| PEM label | Content
+| `PRIVATE KEY` | PKCS#8 RSA, EC, Ed25519 or Ed448 key, also supported as bare base64.
+| `ENCRYPTED PRIVATE KEY` | Same as `PRIVATE KEY`, encrypted with PBES2 and PBKDF2 (`openssl pkcs8 -topk8` default).
+| `RSA PRIVATE KEY` | PKCS#1 RSA key.
+| `EC PRIVATE KEY` | SEC1 EC key, it must reference a named curve.
+| `PUBLIC KEY` | X.509 RSA, EC, Ed25519 or Ed448 key, also supported as bare base64.
+| `RSA PUBLIC KEY` | PKCS#1 RSA key.
+| `CERTIFICATE`, `X509 CERTIFICATE` | X.509 certificate.
+|===
+
+Unsupported or invalid contents fail with an `IllegalArgumentException` which does not contain the PEM.
+The legacy OpenSSL encryption (`DEK-Info` header) is not supported since it is insecure, convert the key with `openssl pkcs8 -topk8`.
+Multi-prime RSA keys and DSA keys are not supported.

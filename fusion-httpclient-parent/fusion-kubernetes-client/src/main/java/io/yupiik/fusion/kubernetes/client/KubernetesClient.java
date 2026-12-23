@@ -18,7 +18,7 @@ package io.yupiik.fusion.kubernetes.client;
 import io.yupiik.fusion.json.JsonMapper;
 import io.yupiik.fusion.json.internal.JsonMapperImpl;
 import io.yupiik.fusion.kubernetes.client.internal.LightYamlParser;
-import io.yupiik.fusion.kubernetes.client.internal.PrivateKeyReader;
+import io.yupiik.fusion.pem.api.Pem;
 import io.yupiik.fusion.socks5.bridge.api.Socks5Bridge;
 
 import javax.net.ssl.KeyManager;
@@ -53,7 +53,6 @@ import java.security.KeyStore;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
 import java.security.UnrecoverableKeyException;
-import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
@@ -63,7 +62,6 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Base64;
-import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -265,16 +263,13 @@ public class KubernetesClient extends HttpClient implements AutoCloseable {
 
             final KeyManager[] keyManagers;
             if (key != null && !key.isBlank() && !"-".equals(key)) {
-                final var privateKey = PrivateKeyReader.readPrivateKey(key.strip());
-                try (final var certStream = new ByteArrayInputStream(keyCertificate.getBytes(StandardCharsets.UTF_8))) {
-                    final var chain = toCertificateChain(CertificateFactory.getInstance("X509").generateCertificates(certStream));
-                    ks.setKeyEntry(
-                            chain[0].getSubjectX500Principal().getName(),
-                            privateKey, new char[0], chain);
-                    final var keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-                    keyManagerFactory.init(ks, new char[0]);
-                    keyManagers = keyManagerFactory.getKeyManagers();
-                }
+                final var chain = toCertificateChain(Pem.certificates(keyCertificate));
+                ks.setKeyEntry(
+                        chain[0].getSubjectX500Principal().getName(),
+                        Pem.privateKey(key), new char[0], chain);
+                final var keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+                keyManagerFactory.init(ks, new char[0]);
+                keyManagers = keyManagerFactory.getKeyManagers();
             } else {
                 keyManagers = null;
             }
@@ -291,9 +286,8 @@ public class KubernetesClient extends HttpClient implements AutoCloseable {
     }
 
     // the client certificate is the first one, then only keep its issuers since the keystore rejects unordered or unrelated certificates
-    private X509Certificate[] toCertificateChain(final Collection<? extends Certificate> certificates) {
-        final var remaining = new ArrayList<X509Certificate>();
-        certificates.forEach(it -> remaining.add((X509Certificate) it));
+    private X509Certificate[] toCertificateChain(final List<X509Certificate> certificates) {
+        final var remaining = new ArrayList<>(certificates);
         if (remaining.isEmpty()) {
             throw new IllegalArgumentException("No client certificate found");
         }
