@@ -60,7 +60,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
-import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
@@ -263,7 +262,10 @@ public class KubernetesClient extends HttpClient implements AutoCloseable {
 
             final KeyManager[] keyManagers;
             if (key != null && !key.isBlank() && !"-".equals(key)) {
-                final var chain = toCertificateChain(Pem.certificates(keyCertificate));
+                final var chain = Pem.certificates(keyCertificate).toArray(X509Certificate[]::new);
+                if (chain.length == 0) {
+                    throw new IllegalArgumentException("No client certificate found");
+                }
                 ks.setKeyEntry(
                         chain[0].getSubjectX500Principal().getName(),
                         Pem.privateKey(key), new char[0], chain);
@@ -283,27 +285,6 @@ public class KubernetesClient extends HttpClient implements AutoCloseable {
                        UnrecoverableKeyException e) {
             throw new IllegalArgumentException("Can't create SSLContext: " + e.getMessage(), e);
         }
-    }
-
-    // the client certificate is the first one, then only keep its issuers since the keystore rejects unordered or unrelated certificates
-    private X509Certificate[] toCertificateChain(final List<X509Certificate> certificates) {
-        final var remaining = new ArrayList<>(certificates);
-        if (remaining.isEmpty()) {
-            throw new IllegalArgumentException("No client certificate found");
-        }
-
-        final var chain = new ArrayList<X509Certificate>();
-        var current = remaining.remove(0);
-        while (current != null) {
-            chain.add(current);
-            final var issuer = current.getIssuerX500Principal();
-            current = issuer.equals(current.getSubjectX500Principal()) ? null : remaining.stream()
-                    .filter(it -> issuer.equals(it.getSubjectX500Principal()))
-                    .findFirst()
-                    .orElse(null);
-            remaining.remove(current);
-        }
-        return chain.toArray(X509Certificate[]::new);
     }
 
     public HttpRequest prepare(final HttpRequest request) {

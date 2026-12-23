@@ -36,10 +36,12 @@ import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.cert.CertificateFactory;
 import java.util.Base64;
+import java.util.List;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Objects.requireNonNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class KubeconfigClientCertificateTest {
     @Test
@@ -61,16 +63,20 @@ class KubeconfigClientCertificateTest {
     }
 
     @Test
-    void selfSignedFollowedByAnotherCertificate(@TempDir final Path work) throws Exception {
-        final var certificate = load("/keys/ec-prime256v1-certificate.pem");
-        assertClientCertificate(work, certificate, certificate + load("/keys/chain-root.pem") + certificate);
-    }
-
-    @Test
-    void unrelatedCertificateIsIgnored(@TempDir final Path work) throws Exception {
-        assertClientCertificate(
-                work, load("/keys/chain-root.pem"),
-                load("/keys/chain-client.pem") + load("/test.pem") + load("/keys/chain-intermediate.pem"));
+    void invalidChainFails(@TempDir final Path work) throws Exception {
+        final var client = load("/keys/chain-client.pem");
+        final var intermediate = load("/keys/chain-intermediate.pem");
+        final var root = load("/keys/chain-root.pem");
+        for (final var chain : List.of(
+                client + root + intermediate, // unordered
+                client + load("/test.pem") + intermediate, // unrelated certificate
+                client + client)) {
+            final var error = assertThrows(IllegalArgumentException.class, () -> assertClientCertificate(work, root, chain));
+            assertEquals("Can't create SSLContext: Certificate chain is not valid", error.getMessage());
+        }
+        assertEquals(
+                "No client certificate found",
+                assertThrows(IllegalArgumentException.class, () -> assertClientCertificate(work, root, "invalid")).getMessage());
     }
 
     private void assertClientCertificate(final Path work, final String trusted, final String certificate) throws Exception {
