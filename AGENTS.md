@@ -37,6 +37,7 @@ Each module has its own `AGENTS.md` with entry points and module specific rules.
 | [fusion-processor](fusion-processor/AGENTS.md) | Fusion annotation processor generating beans, JSON codecs, configuration binding and persistence models at build time. |
 | [fusion-build-api](fusion-build-api/AGENTS.md) | API which is used by the annotation processor but not the runtime. |
 | [fusion-json](fusion-json/AGENTS.md) | Reflectionless JSON mapping with compile time generated codecs, JSON-Patch/Pointer/diff utilities. |
+| [fusion-pem](fusion-pem/AGENTS.md) | Dependency-free PEM reader for private keys, public keys and X.509 certificates. |
 | [fusion-http-server-parent](fusion-http-server-parent/AGENTS.md) | Parent of the HTTP server modules (api, observability, tomcat, jre and the backward-compatible aggregator). |
 | [fusion-http-server-api](fusion-http-server-parent/fusion-http-server-api/AGENTS.md) | HTTP server contracts (Request/Response/WebServer/Endpoint) and server-agnostic helpers, without any server engine. |
 | [fusion-http-server-observability](fusion-http-server-parent/fusion-http-server-observability/AGENTS.md) | Health check and metrics APIs plus the default /health and /metrics endpoint implementations for the Fusion HTTP server. |

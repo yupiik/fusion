@@ -9,7 +9,8 @@ JWT creation (signer) and validation (validator) on top of JDK crypto, configure
 
 - `io.yupiik.fusion.jwt.JwtSignerFactory` + `JwtSignerConfiguration`: token creation.
 - `io.yupiik.fusion.jwt.JwtValidatorFactory` + `JwtValidatorConfiguration`: token validation, returns `Jwt`.
-- `io.yupiik.fusion.jwt.PublicKeyLoader` / `PrivateKeyLoader`: PEM key loading.
+- `io.yupiik.fusion.jwt.PublicKeyLoader` / `PrivateKeyLoader`: PEM key loading on top of `fusion-pem`, rejecting keys
+  which do not match the configured algorithm.
 - `io.yupiik.fusion.jwt.bean`: default beans wiring the factories from the configuration.
 
 ## Module rules

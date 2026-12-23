@@ -3,8 +3,8 @@
 :minisite-index-title: HTTP and APIs
 :minisite-index-description: HTTP server, client, JSON-RPC and tracing.
 :minisite-index-icon: globe
-:minisite-nav-prev-link: jwt.html
-:minisite-nav-prev-label: JWT
+:minisite-nav-prev-link: pem.html
+:minisite-nav-prev-label: PEM
 :minisite-nav-next-link: jsonrpc.html
 :minisite-nav-next-label: JSON-RPC
 

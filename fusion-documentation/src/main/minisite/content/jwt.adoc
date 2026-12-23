@@ -1,8 +1,8 @@
 = JWT
 :minisite-nav-prev-link: json.html
 :minisite-nav-prev-label: JSON
-:minisite-nav-next-link: http.html
-:minisite-nav-next-label: HTTP and APIs
+:minisite-nav-next-link: pem.html
+:minisite-nav-next-label: PEM
 
 [abstract]
 This page details JWT.
@@ -62,6 +62,7 @@ They are not ASN.1 DER signatures: JCA interoperability must use an `inP1363Form
 In particular, `ES512` uses P-521, not a 512-bit EC curve.
 
 For `JwtSignerFactory.newJwtFactory`, configure `jwt-signer.key` with a PKCS8 private key in PEM (`PRIVATE KEY`) or bare base64 form for RSA, EC, and Ed keys.
+PKCS#1 RSA (`RSA PRIVATE KEY`) and SEC1 EC (`EC PRIVATE KEY`) PEM keys are supported too, see xref:pem.adoc[PEM].
 For HMAC, both `jwt-signer.key` and `jwt.key` are the raw secret string encoded as UTF-8, not base64-decoded key material.
 Whitespace is part of the HMAC secret.
 Use a cryptographically random secret with at least the digest's bit strength (32, 48, or 64 bytes), not a password or an asymmetric public key reused as a secret.
