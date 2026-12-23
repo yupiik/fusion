@@ -61,7 +61,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -265,10 +267,10 @@ public class KubernetesClient extends HttpClient implements AutoCloseable {
             if (key != null && !key.isBlank() && !"-".equals(key)) {
                 final var privateKey = PrivateKeyReader.readPrivateKey(key.strip());
                 try (final var certStream = new ByteArrayInputStream(keyCertificate.getBytes(StandardCharsets.UTF_8))) {
-                    final var cert = (X509Certificate) CertificateFactory.getInstance("X509").generateCertificate(certStream);
+                    final var chain = toCertificateChain(CertificateFactory.getInstance("X509").generateCertificates(certStream));
                     ks.setKeyEntry(
-                            cert.getSubjectX500Principal().getName(),
-                            privateKey, new char[0], new Certificate[]{cert});
+                            chain[0].getSubjectX500Principal().getName(),
+                            privateKey, new char[0], chain);
                     final var keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
                     keyManagerFactory.init(ks, new char[0]);
                     keyManagers = keyManagerFactory.getKeyManagers();
@@ -286,6 +288,28 @@ public class KubernetesClient extends HttpClient implements AutoCloseable {
                        UnrecoverableKeyException e) {
             throw new IllegalArgumentException("Can't create SSLContext: " + e.getMessage(), e);
         }
+    }
+
+    // the client certificate is the first one, then only keep its issuers since the keystore rejects unordered or unrelated certificates
+    private X509Certificate[] toCertificateChain(final Collection<? extends Certificate> certificates) {
+        final var remaining = new ArrayList<X509Certificate>();
+        certificates.forEach(it -> remaining.add((X509Certificate) it));
+        if (remaining.isEmpty()) {
+            throw new IllegalArgumentException("No client certificate found");
+        }
+
+        final var chain = new ArrayList<X509Certificate>();
+        var current = remaining.remove(0);
+        while (current != null) {
+            chain.add(current);
+            final var issuer = current.getIssuerX500Principal();
+            current = issuer.equals(current.getSubjectX500Principal()) ? null : remaining.stream()
+                    .filter(it -> issuer.equals(it.getSubjectX500Principal()))
+                    .findFirst()
+                    .orElse(null);
+            remaining.remove(current);
+        }
+        return chain.toArray(X509Certificate[]::new);
     }
 
     public HttpRequest prepare(final HttpRequest request) {
