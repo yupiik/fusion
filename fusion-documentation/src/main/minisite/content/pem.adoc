@@ -25,15 +25,18 @@ It is already used by xref:jwt.adoc[JWT] and the xref:kubernetes-client.adoc[Kub
 
 [source,java]
 ----
-final PrivateKey key = Pem.privateKey(pem);
-final PrivateKey decrypted = Pem.privateKey(encryptedPem, password);
-final PublicKey publicKey = Pem.publicKey(pem);
-final List<X509Certificate> chain = Pem.certificates(pem);
+final PemReader reader = new PemReader(); // thread safe
+final PrivateKey key = reader.privateKey(pem);
+final PrivateKey decrypted = reader.privateKey(encryptedPem, password);
+final PublicKey publicKey = reader.publicKey(pem);
+final List<X509Certificate> chain = reader.certificates(pem);
 ----
 
 `privateKey` and `publicKey` return the first key of the PEM and ignore the other blocks, the algorithm is read from the key itself.
 Check `getAlgorithm()` if you expect a particular one.
-`Pem.blocks(pem)` gives access to the raw blocks.
+`blocks(pem)` gives access to the raw blocks.
+
+`KeyDecoder` converts DER encoded keys without PEM, and `DerReader`/`DerWriter` (`io.yupiik.fusion.pem.api.der`) read and write raw DER elements.
 
 == Supported formats
 
@@ -49,6 +52,6 @@ Check `getAlgorithm()` if you expect a particular one.
 | `CERTIFICATE`, `X509 CERTIFICATE` | X.509 certificate.
 |===
 
-Unsupported or invalid contents fail with an `IllegalArgumentException` which does not contain the PEM.
+Unsupported, incomplete or invalid contents fail with an `IllegalArgumentException` which does not contain the PEM.
 The legacy OpenSSL encryption (`DEK-Info` header) is not supported since it is insecure, convert the key with `openssl pkcs8 -topk8`.
 Multi-prime RSA keys and DSA keys are not supported.

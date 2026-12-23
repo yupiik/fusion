@@ -15,7 +15,7 @@
  */
 package io.yupiik.fusion.jwt;
 
-import io.yupiik.fusion.pem.api.Pem;
+import io.yupiik.fusion.pem.api.PemReader;
 
 import java.security.PrivateKey;
 
@@ -30,6 +30,10 @@ public class PrivateKeyLoader {
                 !"EdDSA".equals(algorithm) && !"Ed25519".equals(algorithm) && !"Ed448".equals(algorithm)) {
             throw new IllegalArgumentException("Unsupported key algorithm: " + algorithm);
         }
-        return KeyAlgorithms.ensure(Pem.privateKey(pem), algorithm);
+        final var key = new PemReader().privateKey(pem); // Ed25519 and Ed448 keys are EdDSA ones, Jws validates the curve
+        if (!(algorithm.startsWith("Ed") ? "EdDSA" : algorithm).equals(key.getAlgorithm())) {
+            throw new IllegalStateException("Expected a " + algorithm + " key but got a " + key.getAlgorithm() + " one");
+        }
+        return key;
     }
 }

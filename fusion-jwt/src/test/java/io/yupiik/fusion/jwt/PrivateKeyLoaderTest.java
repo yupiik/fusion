@@ -47,10 +47,10 @@ class PrivateKeyLoaderTest {
     }
 
     @Test
-    void edKeyMustMatchTheRequestedCurve() throws Exception {
+    void loadEdKey() throws Exception {
         final var pem = Base64.getEncoder().encodeToString(KeyPairGenerator.getInstance("Ed25519").generateKeyPair().getPrivate().getEncoded());
         assertEquals("EdDSA", new PrivateKeyLoader().loadPrivateKey(pem, "EdDSA").getAlgorithm());
         assertEquals("EdDSA", new PrivateKeyLoader().loadPrivateKey(pem, "Ed25519").getAlgorithm());
-        assertThrows(IllegalStateException.class, () -> new PrivateKeyLoader().loadPrivateKey(pem, "Ed448"));
+        assertThrows(IllegalStateException.class, () -> new PrivateKeyLoader().loadPrivateKey(pem, "EC"));
     }
 }

@@ -18,7 +18,7 @@ package io.yupiik.fusion.kubernetes.client;
 import io.yupiik.fusion.json.JsonMapper;
 import io.yupiik.fusion.json.internal.JsonMapperImpl;
 import io.yupiik.fusion.kubernetes.client.internal.LightYamlParser;
-import io.yupiik.fusion.pem.api.Pem;
+import io.yupiik.fusion.pem.api.PemReader;
 import io.yupiik.fusion.socks5.bridge.api.Socks5Bridge;
 
 import javax.net.ssl.KeyManager;
@@ -262,13 +262,14 @@ public class KubernetesClient extends HttpClient implements AutoCloseable {
 
             final KeyManager[] keyManagers;
             if (key != null && !key.isBlank() && !"-".equals(key)) {
-                final var chain = Pem.certificates(keyCertificate).toArray(X509Certificate[]::new);
+                final var pemReader = new PemReader();
+                final var chain = pemReader.certificates(keyCertificate).toArray(X509Certificate[]::new);
                 if (chain.length == 0) {
                     throw new IllegalArgumentException("No client certificate found");
                 }
                 ks.setKeyEntry(
                         chain[0].getSubjectX500Principal().getName(),
-                        Pem.privateKey(key), new char[0], chain);
+                        pemReader.privateKey(key), new char[0], chain);
                 final var keyManagerFactory = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
                 keyManagerFactory.init(ks, new char[0]);
                 keyManagers = keyManagerFactory.getKeyManagers();
