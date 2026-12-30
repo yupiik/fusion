@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 
 import static io.yupiik.fusion.json.schema.JsonSchemaService.SCHEMA_2020_12;
+import static java.util.Arrays.asList;
 import static java.util.Map.entry;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -71,10 +72,31 @@ class JsonSchemaServiceTest {
     }
 
     @Test
-    void nullableRefWithoutTypeIsUnchangedRef() {
+    void nullableRefWithoutTypeBecomesAnyOf() {
         final var out = service.toJsonSchema202012(Map.of("$ref", "#/$defs/X", "nullable", true));
-        assertEquals("#/$defs/X", out.get("$ref"));
-        assertNull(out.get("type"));
+        assertEquals(Map.of("$schema", SCHEMA_2020_12, "anyOf", nullableRefAlternatives("#/$defs/X")), out);
+    }
+
+    @Test
+    void nullableRefWithTypeKeepsRootSiblings() {
+        final var defs = Map.of("X", Map.of("type", "string"));
+        final var out = service.toJsonSchema202012(Map.of(
+                "$schema", SCHEMA_2020_12, "$id", "https://example.org/root", "$defs", defs,
+                "$ref", "#/$defs/X", "type", "string", "nullable", true, "description", "a nullable reference"));
+        assertEquals(Map.of(
+                "$schema", SCHEMA_2020_12, "$id", "https://example.org/root", "$defs", defs,
+                "anyOf", nullableRefAlternatives("#/$defs/X"), "type", List.of("string", "null"),
+                "description", "a nullable reference"), out);
+    }
+
+    @Test
+    void nullableRefKeepsExistingAnyOfAndAllOf() {
+        final var anyOf = List.of(Map.of("type", "string"), Map.of("type", "null"));
+        final var minLength = Map.of("minLength", 1);
+        final var out = service.toJsonSchema202012(Map.of(
+                "$ref", "#/$defs/X", "nullable", true, "anyOf", anyOf, "allOf", List.of(minLength)));
+        assertEquals(Map.of("$schema", SCHEMA_2020_12, "anyOf", anyOf,
+                "allOf", List.of(minLength, Map.of("anyOf", nullableRefAlternatives("#/$defs/X")))), out);
     }
 
     @Test
@@ -94,7 +116,7 @@ class JsonSchemaServiceTest {
         assertEquals(Map.of("type", List.of("string", "null")), ((Map<String, Object>) out.get("$defs")).get("A"));
         // the reference was relocated
         final var a = (Map<String, Object>) ((Map<String, Object>) out.get("properties")).get("a");
-        assertEquals("#/$defs/A", a.get("$ref"));
+        assertEquals(Map.of("anyOf", nullableRefAlternatives("#/$defs/A")), a);
     }
 
     @Test
@@ -104,7 +126,7 @@ class JsonSchemaServiceTest {
                 "schemas", Map.of("com.example.Age", Map.of("type", "integer", "nullable", true)),
                 "properties", Map.of("age", Map.of("$ref", "#/schemas/com.example.Age", "nullable", true))));
         final var age = (Map<String, Object>) ((Map<String, Object>) out.get("properties")).get("age");
-        assertEquals("#/$defs/com.example.Age", age.get("$ref"));
+        assertEquals(Map.of("anyOf", nullableRefAlternatives("#/$defs/com.example.Age")), age);
         final var defs = (Map<String, Object>) out.get("$defs");
         assertEquals(Map.of("type", List.of("integer", "null")), defs.get("com.example.Age"));
     }
@@ -138,10 +160,9 @@ class JsonSchemaServiceTest {
         assertEquals("number", leaf(props, "amount").get("type"));
         assertEquals(List.of("string", "null"), leaf(props, "birthday").get("type"));
         assertEquals("date", leaf(props, "birthday").get("format"));
-        assertEquals("#/$defs/com.example.Person", leaf(props, "boss").get("$ref"));
-        assertNull(leaf(props, "boss").get("type"));
-        final var items = (Map<String, Object>) leaf(props, "children").get("items");
-        assertEquals("#/$defs/com.example.Person", items.get("$ref"));
+        final var personRef = Map.of("anyOf", nullableRefAlternatives("#/$defs/com.example.Person"));
+        assertEquals(personRef, leaf(props, "boss"));
+        assertEquals(personRef, leaf(props, "children").get("items"));
         final var tags = (Map<String, Object>) leaf(props, "tags").get("additionalProperties");
         assertEquals(List.of("string", "null"), tags.get("type"));
         assertEquals(List.of("ON", "OFF"), leaf(props, "status").get("enum"));
@@ -150,20 +171,37 @@ class JsonSchemaServiceTest {
     }
 
     @Test
-    void enumConstAndDefaultArePreserved() {
+    void nullableEnumAppendsNullWhileConstAndDefaultArePreserved() {
+        final var values = List.of("a", "b");
         final var out = service.toJsonSchema202012(Map.of(
                 "type", "object",
                 "properties", Map.of(
-                        "enum1", Map.of("type", "string", "enum", List.of("a", "b"), "nullable", true),
+                        "enum1", Map.of("type", "string", "enum", values, "nullable", true),
                         "constant", Map.of("type", "string", "const", "fixed", "nullable", true),
                         "defaulted", Map.of("type", "number", "default", new BigDecimal("12.5"), "nullable", true))));
         final var props = (Map<String, Object>) out.get("properties");
-        assertEquals(List.of("a", "b"), leaf(props, "enum1").get("enum"));
+        assertEquals(asList("a", "b", null), leaf(props, "enum1").get("enum"));
+        assertEquals(List.of("a", "b"), values);
         assertEquals(List.of("string", "null"), leaf(props, "enum1").get("type"));
         assertEquals("fixed", leaf(props, "constant").get("const"));
         assertEquals(List.of("string", "null"), leaf(props, "constant").get("type"));
         assertEquals(List.of("number", "null"), leaf(props, "defaulted").get("type"));
         assertEquals(new BigDecimal("12.5"), leaf(props, "defaulted").get("default"));
+    }
+
+    @Test
+    void nullableEnumWithoutTypeStillAcceptsItsOriginalValues() {
+        assertEquals(Map.of("$schema", SCHEMA_2020_12, "enum", asList("a", null)),
+                service.toJsonSchema202012(Map.of("enum", List.of("a"), "nullable", true)));
+    }
+
+    @Test
+    void nullableTypedEnumDoesNotDuplicateExistingNull() {
+        final var values = asList("a", null);
+        final var schema = new RawBuildJsonSchema(null, null, "string", true, null, null, null,
+                null, null, null, null, values, null);
+        assertEquals(Map.of("$schema", SCHEMA_2020_12, "type", List.of("string", "null"), "enum", values),
+                service.toJsonSchema202012(schema));
     }
 
     @Test
@@ -292,6 +330,10 @@ class JsonSchemaServiceTest {
     void fromJsonTreeWithoutMapReturnsNull() {
         assertNull(RawBuildJsonSchema.fromJsonTree(null));
         assertNull(RawBuildJsonSchema.fromJsonTree("not-a-map"));
+    }
+
+    private static List<Map<String, String>> nullableRefAlternatives(final String ref) {
+        return List.of(Map.of("$ref", ref), Map.of("type", "null"));
     }
 
     @SuppressWarnings("unchecked")

@@ -17,8 +17,9 @@ package io.yupiik.fusion.json.internal.codec;
 
 import io.yupiik.fusion.framework.api.container.Types;
 import io.yupiik.fusion.json.JsonException;
-import io.yupiik.fusion.json.internal.parser.JsonParser;
 import io.yupiik.fusion.json.serialization.JsonCodec;
+import io.yupiik.fusion.json.spi.JsonNullHandler;
+import io.yupiik.fusion.json.spi.Parser;
 
 import java.io.IOException;
 import java.lang.reflect.Type;
@@ -28,16 +29,39 @@ import java.util.function.Supplier;
 import static io.yupiik.fusion.json.spi.Parser.Event.END_ARRAY;
 import static io.yupiik.fusion.json.spi.Parser.Event.START_ARRAY;
 import static io.yupiik.fusion.json.spi.Parser.Event.VALUE_NULL;
+import static io.yupiik.fusion.json.spi.Parser.Event.VALUE_STRING;
 
 public class CollectionJsonCodec<A, L extends Collection<A>> implements JsonCodec<L> {
+    private static final Object UNRESOLVED_NULL = new Object();
+
     private final JsonCodec<A> delegate;
     private final Supplier<L> collectionFactory;
     private final Type type;
+    private final Type elementType;
+    private final Object elementNull;
 
     public CollectionJsonCodec(final JsonCodec<A> delegate, final Class<?> rawType, final Supplier<L> collectionFactory) {
+        this(rawType, delegate == null ? Object.class : delegate.type(), delegate, collectionFactory);
+    }
+
+    private CollectionJsonCodec(final Class<?> rawType, final Type elementType, final JsonCodec<A> delegate,
+                                final Supplier<L> collectionFactory) {
+        this(new Types.ParameterizedTypeImpl(rawType, elementType), elementType, delegate, collectionFactory);
+    }
+
+    public CollectionJsonCodec(final Type type, final Type elementType, final JsonCodec<A> delegate,
+                               final Supplier<L> collectionFactory) {
+        this(type, elementType, delegate, collectionFactory, null);
+    }
+
+    public CollectionJsonCodec(final Type type, final Type elementType, final JsonCodec<A> delegate,
+                               final Supplier<L> collectionFactory, final JsonNullHandler nullHandler) {
         this.delegate = delegate;
         this.collectionFactory = collectionFactory;
-        this.type = new Types.ParameterizedTypeImpl(rawType, delegate == null ? Object.class : delegate.type());
+        this.type = type;
+        this.elementType = elementType;
+        this.elementNull = elementType == null ? null :
+                nullHandler == JsonNullHandler.DEFAULT ? nullHandler.nullValue(elementType) : UNRESOLVED_NULL;
     }
 
     @Override
@@ -55,7 +79,7 @@ public class CollectionJsonCodec<A, L extends Collection<A>> implements JsonCode
 
         final var next = reader.next();
         if (next == VALUE_NULL) {
-            return null;
+            return (L) context.nullValue(type);
         }
         if (next != START_ARRAY) {
             throw new JsonException("Expected=START_ARRAY, but got " + next);
@@ -63,10 +87,36 @@ public class CollectionJsonCodec<A, L extends Collection<A>> implements JsonCode
 
         final JsonCodec<A> itemCodec = delegate == null ? (JsonCodec<A>) context.codec(Object.class) : delegate;
         final var instance = collectionFactory.get();
-        JsonParser.Event event;
+        // Use the exact built-in codec class to avoid bypassing overrides.
+        if (elementNull != null || delegate == null || delegate.getClass() != StringJsonCodec.class) {
+            return readElements(reader, context, instance, itemCodec);
+        }
+
+        Parser.Event event;
         while (reader.hasNext() && (event = reader.next()) != END_ARRAY) {
             if (event == VALUE_NULL) {
                 instance.add(null);
+            } else if (event == VALUE_STRING) {
+                instance.add((A) reader.getString());
+            } else {
+                throw new JsonException("Expected VALUE_STRING");
+            }
+        }
+
+        return instance;
+    }
+
+    @SuppressWarnings("unchecked")
+    private L readElements(final Parser reader, final DeserializationContext context, final L instance,
+                           final JsonCodec<A> itemCodec) throws IOException {
+        Object nullValue = elementNull;
+        Parser.Event event;
+        while (reader.hasNext() && (event = reader.next()) != END_ARRAY) {
+            if (event == VALUE_NULL) {
+                if (nullValue == UNRESOLVED_NULL) {
+                    nullValue = context.nullValue(elementType);
+                }
+                instance.add((A) nullValue);
             } else {
                 reader.rewind(event);
                 instance.add(itemCodec.read(context));

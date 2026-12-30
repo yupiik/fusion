@@ -31,8 +31,9 @@ public class ObjectJsonCodec implements JsonCodec<Object> {
     private static final char[] TRUE = "true".toCharArray();
     private static final char[] FALSE = "false".toCharArray();
 
-    private final CollectionJsonCodec<Object, Collection<Object>> collectionCodec = new CollectionJsonCodec<>(this, List.class, ArrayList::new);
-    private final MapJsonCodec<Object> mapCodec = new MapJsonCodec<>(this);
+    // An untyped JSON tree has no declared entry type, even when the root was read as Object.
+    private final CollectionJsonCodec<Object, Collection<Object>> collectionCodec = new CollectionJsonCodec<>(List.class, null, this, ArrayList::new);
+    private final MapJsonCodec<Object> mapCodec = new MapJsonCodec<>(Map.class, null, this);
 
     @Override
     public Type type() {

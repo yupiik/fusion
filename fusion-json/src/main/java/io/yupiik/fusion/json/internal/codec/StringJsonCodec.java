@@ -51,4 +51,23 @@ public class StringJsonCodec implements JsonCodec<String> {
     public void write(final String value, final SerializationContext context) throws IOException {
         JsonStrings.escapeCharsTo(value, context.writer());
     }
+
+    public static final class CharSequenceCodec implements JsonCodec<CharSequence> {
+        private static final StringJsonCodec STRING = new StringJsonCodec();
+
+        @Override
+        public Type type() {
+            return CharSequence.class;
+        }
+
+        @Override
+        public CharSequence read(final DeserializationContext context) {
+            return STRING.read(context);
+        }
+
+        @Override
+        public void write(final CharSequence value, final SerializationContext context) throws IOException {
+            JsonStrings.escapeCharsTo(value, context.writer());
+        }
+    }
 }
