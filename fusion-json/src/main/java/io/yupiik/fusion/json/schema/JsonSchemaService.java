@@ -29,14 +29,17 @@ import java.util.Map;
  * <p>
  * The conversion is purely structural and reflectionless: it walks a generic JSON tree (i.e. the
  * {@code Map}/{@code List}/scalar values produced by the Fusion JSON codecs) and builds a new tree. The JSON values
- * (enum members, {@code const}, {@code default}, examples...) are never altered, only the schema keywords are
+ * (existing enum members, {@code const}, {@code default}, examples...) are preserved while the schema keywords are
  * rewritten.
  * <p>
  * The targeted changes are:
  * <ul>
  *     <li>{@code "nullable": true} becomes {@code "type": ["<base>", "null"]} (2020-12 removed {@code nullable} in
- *     favor of {@code type} unions). A node with only {@code nullable} (no {@code type}) collapses to
+ *     favor of {@code type} unions). Without a {@code type}, {@code $ref}, or {@code enum}, the converter emits
  *     {@code "type": "null"}.</li>
+ *     <li>A nullable {@code $ref} becomes an {@code anyOf} with a reference branch and a {@code null} type branch.
+ *     Sibling keywords stay in place; if {@code anyOf} already exists, the new union is added through {@code allOf}.</li>
+ *     <li>A nullable {@code enum} gains a JSON {@code null} member if it does not already have one.</li>
  *     <li>{@code "definitions"} is renamed {@code "$defs"} and a {@code "schemas"} container (used by the generated
  *     OpenRPC/CRD outputs) is likewise emitted as {@code "$defs"}.</li>
  *     <li>{@code "$ref": "#/definitions/..."} and {@code "$ref": "#/schemas/..."} references are relocated to
@@ -177,7 +180,7 @@ public class JsonSchemaService {
             final var value = entry.getValue();
             switch (key) {
                 case "nullable" -> {
-                    // applied after reading the whole node since it depends on "type"
+                    // applied after reading the whole node since it depends on other keywords
                 }
                 case "definitions", "schemas" -> out.put("$defs", nodeTo2020(value, false));
                 case "$ref" -> out.put("$ref", relocateRef(String.valueOf(value)));
@@ -186,6 +189,13 @@ public class JsonSchemaService {
         }
 
         if (schema.get("nullable") instanceof Boolean b && b) {
+            final var enumeration = out.get("enum");
+            if (enumeration instanceof List<?> values && !values.contains(null)) {
+                final var nullableValues = new ArrayList<Object>(values);
+                nullableValues.add(null);
+                out.put("enum", nullableValues);
+            }
+
             final var currentType = out.get("type");
             if (currentType instanceof String s) {
                 out.put("type", List.of(s, "null"));
@@ -193,9 +203,21 @@ public class JsonSchemaService {
                 final var newType = new ArrayList<Object>(list);
                 newType.add("null");
                 out.put("type", newType);
-            } else if (!out.containsKey("type") && !out.containsKey("$ref")) {
-                // a nullable node without any other type - only the "null" alternative is expressible
+            } else if (!out.containsKey("type") && !out.containsKey("$ref") && !(enumeration instanceof List<?>)) {
                 out.put("type", "null");
+            }
+
+            if (out.containsKey("$ref")) {
+                final var alternatives = List.of(Map.of("$ref", out.remove("$ref")), Map.of("type", "null"));
+                if (out.containsKey("anyOf")) {
+                    // Keep the existing anyOf as a separate constraint, not another branch of the ref union.
+                    final var allOf = out.get("allOf") instanceof List<?> existing ?
+                            new ArrayList<Object>(existing) : new ArrayList<Object>();
+                    allOf.add(Map.of("anyOf", alternatives));
+                    out.put("allOf", allOf);
+                } else {
+                    out.put("anyOf", alternatives);
+                }
             }
         }
         out.remove("nullable");
@@ -246,7 +268,7 @@ public class JsonSchemaService {
             out.put("description", schema.description());
         }
         if (schema.enumeration() != null) {
-            out.put("enum", List.copyOf(schema.enumeration()));
+            out.put("enum", new ArrayList<>(schema.enumeration()));
         }
         if (schema.required() != null) {
             out.put("required", List.copyOf(schema.required()));

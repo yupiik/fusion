@@ -15,6 +15,7 @@
  */
 package io.yupiik.fusion.json.serialization;
 
+import io.yupiik.fusion.json.spi.JsonNullHandler;
 import io.yupiik.fusion.json.spi.Parser;
 
 import java.io.IOException;
@@ -29,6 +30,11 @@ public interface JsonCodec<A> {
     A read(DeserializationContext context) throws IOException;
 
     void write(A value, SerializationContext writer) throws IOException;
+
+    /** A class lookup that can also resolve declared generic types. */
+    interface TypeCodecLookup extends Function<Class<?>, JsonCodec<?>> {
+        JsonCodec<?> lookup(Type type);
+    }
 
     class SerializationContext {
         private final ExtendedWriter writer;
@@ -73,6 +79,12 @@ public interface JsonCodec<A> {
             }
             return (JsonCodec<A>) codec;
         }
+
+        @SuppressWarnings("unchecked")
+        public <A> JsonCodec<A> codec(final Type type) {
+            return type instanceof Class<?> clazz ? (JsonCodec<A>) codec(clazz) :
+                    codecLookup instanceof TypeCodecLookup lookup ? (JsonCodec<A>) lookup.lookup(type) : null;
+        }
     }
 
     class DeserializationContext {
@@ -111,9 +123,21 @@ public interface JsonCodec<A> {
             return parser;
         }
 
+        /** Returns the Java value for an already-consumed explicit JSON null. */
+        public Object nullValue(final Type type) {
+            // The mapper supplies both operations in the same callback so the context does not grow.
+            return (codecLookup instanceof JsonNullHandler handler ? handler : JsonNullHandler.DEFAULT).nullValue(type);
+        }
+
         @SuppressWarnings("unchecked")
         public <A> JsonCodec<A> codec(final Class<A> clazz) {
             return (JsonCodec<A>) codecLookup.apply(clazz);
+        }
+
+        @SuppressWarnings("unchecked")
+        public <A> JsonCodec<A> codec(final Type type) {
+            return type instanceof Class<?> clazz ? (JsonCodec<A>) codec(clazz) :
+                    codecLookup instanceof TypeCodecLookup lookup ? (JsonCodec<A>) lookup.lookup(type) : null;
         }
     }
 }

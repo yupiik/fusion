@@ -87,7 +87,7 @@ TIP: for byte oriented sources/sinks prefer the `InputStream`/`OutputStream` fla
 Typed decoding rejects incompatible JSON values with `io.yupiik.fusion.json.JsonException` by default.
 This includes scalar values supplied for lists, maps or nested models, and numbers or booleans supplied for strings.
 Unknown members are still ignored unless captured by `@JsonOthers`.
-Optional fields may be missing; malformed values are not treated as missing in this mode.
+Missing members are allowed; malformed values are not treated as missing in this mode.
 
 `Object` accepts any JSON value and represents JSON numbers as `BigDecimal`.
 `Number` accepts JSON numbers or null, also returning `BigDecimal`, and writes numbers without quotes.
@@ -115,12 +115,79 @@ The new `Number` contract remains number-or-null in compatibility mode.
 
 === Null reference values
 
-JSON `null` is preserved for reference roots and fields, including `Boolean`, numeric wrappers, strings, dates, enums, generated models and containers.
-Null list/set elements and map values are preserved, including generated-model elements and null lists in map-of-list values.
+By default, JSON `null` is preserved for non-Optional reference roots and fields, including `Boolean`, numeric wrappers, strings, dates, enums, generated models and containers.
+By default, null list/set elements and map values of non-Optional types are also preserved, including generated-model elements and null lists in map-of-list values.
 For example, `[null,{}]` decoded as a list of generated models retains both elements.
 These null semantics do not depend on `rejectIncompatibleValues`; empty or whitespace-only input is not JSON null and is rejected.
-Primitive model fields and supported primitive roots instead use their Java defaults on explicit null: `boolean` becomes `false`, and numeric primitives become typed zero.
+Primitive model fields, and supported primitive roots with the default null handler, instead use their Java defaults on explicit null: `boolean` becomes `false`, and numeric primitives become typed zero.
 This also resets an earlier value when duplicate members are permitted; wrappers such as `Boolean` and `Integer` still become null.
+
+=== Codecs for parameterized types
+
+A `JsonCodec` registered for a raw type such as `Box.class` can also implement `io.yupiik.fusion.json.serialization.JsonCodecFactory`.
+For `Box<String>`, the mapper first looks for an exact codec. If none exists, it calls `create(type, lookup)` on the raw codec if it implements the factory interface.
+Use `lookup.lookup(type.getActualTypeArguments()[0])` to resolve the payload codec, including for nested types such as `Box<List<String>>`.
+Return `null` for unsupported specializations. The mapper caches successful results by full type and shares them with configured child mappers.
+Raw reads and writes without a declared generic type still use the raw codec.
+
+=== External JSON types
+
+For an interface with private implementations, register a `JsonCodec<Value>` for `Value.class`.
+It can also implement `io.yupiik.fusion.json.spi.JsonCodecMatcher` with
+`public boolean supports(final Class<?> type) { return Value.class.isAssignableFrom(type); }`.
+The mapper discovers matchers once from registered codecs. When a dynamic write needs a codec and no exact codec exists,
+it caches the result by runtime class, including misses and conflicts, across configured child mappers.
+Two matching writers are an error. Matching does not enable reads of implementation classes or replace structural collection/map handling.
+
+For generated models, put a provider of `io.yupiik.fusion.framework.build.api.json.spi.JsonTypeContributor`
+on the annotation processor path and register it using `META-INF/services/io.yupiik.fusion.framework.build.api.json.spi.JsonTypeContributor`.
+Its `types()` method returns a `Map<String, String>` mapping fully qualified Java names to JSON Schema object strings.
+For example, `Map.of("com.example.Value", "{}")` allows any JSON value.
+Alternatively, pass `-Afusion.json.customTypes={"com.example.Value":{"type":"string"}}` as one compiler argument
+or `-Afusion.json.customTypes=path/to/types.json` with the same object in a UTF-8 file.
+Conflicting schemas for one name fail compilation. These declarations provide compile-time metadata only;
+register the runtime codec separately and use `JsonNullHandler` if explicit null requires a non-null representation.
+
+=== Optional values
+
+`Optional<T>` uses the JSON representation of `T`, without a wrapper object. On reads, raw `Optional` uses `Object` as the payload type, so JSON numbers become `BigDecimal`. Use a parameterized type when reading a typed Optional root. The mapper must support the payload type even when the input is `null`.
+`OptionalInt`, `OptionalLong` and `OptionalDouble` use numeric payloads. A JSON zero is present, not empty. Generated fields use the same mapper codecs and compatibility settings as roots and typed container entries. For example, an `OptionalInt` field rejects `"7"` by default but reads it as `OptionalInt.of(7)` in compatibility mode.
+
+A missing generated Optional field becomes an empty Optional of the declared kind. With the default null handler, explicit JSON `null` also gives an empty Optional at the root or in a generated Optional field, clearing any earlier field value when duplicate members are allowed. A root must still be a JSON value: an empty document is not an empty Optional.
+On write, a generated field that holds an empty Optional (or a Java null) is omitted by default. A child mapper built with `mapper.as(JsonMapper.Configuring.class).orElseThrow().serializeNulls().build()` writes it as JSON `null`. An empty Optional root always writes as `null`.
+
+Typed `List`, `Collection` and `Set` elements and `Map<String, V>` values can be Optional. A JSON null entry at an Optional position becomes an empty Optional by default; an empty Optional writes as a null entry, not an omitted entry, regardless of `serializeNulls`. A null container that is not itself wrapped in an Optional remains Java null by default, not an empty container. For `Optional<List<T>>`, `null` is empty but `[]` is a present empty list. Untyped reads do not infer Optional elements or values.
+
+Generated fields support Optional wrappers around supported scalars, enums, models and typed containers. Directly nested Optional wrappers in generated fields, such as `Optional<Optional<String>>` or `Optional<OptionalInt>`, are rejected because the wire format cannot distinguish the two levels of absence. A container between wrappers, as in `Optional<List<Optional<String>>>`, is supported.
+
+[source,java]
+----
+import io.yupiik.fusion.framework.api.container.Types.ParameterizedTypeImpl;
+import io.yupiik.fusion.framework.build.api.json.JsonModel;
+import io.yupiik.fusion.json.JsonMapper;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalInt;
+
+@JsonModel
+public record Limits(Optional<String> name, OptionalInt count, List<Optional<String>> tags) {
+    public static void example(final JsonMapper mapper) {
+        final var limits = mapper.fromString(Limits.class, "{\"count\":0,\"tags\":[null,\"blue\"]}");
+        // name is empty, count is present, and tags has two elements.
+        final var json = mapper.toString(limits); // {"count":0,"tags":[null,"blue"]}
+
+        final Optional<String> root = mapper.fromString(
+                new ParameterizedTypeImpl(Optional.class, String.class), "\"blue\"");
+    }
+}
+----
+
+=== Custom null defaults
+
+To customize explicit JSON nulls on the container-provided mapper, declare a `@Bean` factory method with the exact return type `io.yupiik.fusion.json.spi.JsonNullHandler`, not an implementation type. Its `nullValue(Type)` receives the declared target type, including type arguments when available. Delegate types you do not customize to `JsonNullHandler.DEFAULT.nullValue(type)`. Return type-compatible, stable values that are safe to share across reads: a reader may reuse the same result for repeated nulls in a container. Child mappers inherit the handler.
+
+The handler applies to mapper roots, typed collection elements and map values with a declared type, and explicit nulls at generated Optional fields. It is not a general null rewrite: it does not fill missing members, change ordinary generated primitive or scalar field defaults, rewrite nulls inside untyped JSON trees, or affect serialization. In particular, a supported primitive mapper root can use the handler, whereas an ordinary generated primitive field keeps its Java default on explicit null.
 
 === Duplicate members
 
@@ -304,9 +371,15 @@ The JSON schemas emitted by the annotation processor use a lightweight Draft-07/
 When you need a link:https://json-schema.org/draft/2020-12/schema[Draft 2020-12] document, use
 `io.yupiik.fusion.json.schema.JsonSchemaService` to convert them in a purely structural and reflectionless way.
 
-The conversion is applied on the generic JSON tree ({`Map`}/{`List`}/scalar values as produced by `JsonMapper`) and rewrites the schema keywords only, never the payload values:
+Generated Optional schemas describe the payload, not a wrapper object, and do not make a field required. A position with a constrained payload is marked `nullable: true`. Raw `Optional`, `Optional<Object>` and untyped values inside Optional-bearing containers use an unconstrained schema (`{}`, or just a `description` if documented). They accept every JSON value, including `null`, so they need neither a `type` nor a `nullable` marker and remain unconstrained after conversion.
 
-* `nullable: true` becomes `type: ["<base>", "null"]` (2020-12 dropped `nullable` in favor of `type` unions),
+`OptionalInt`, `OptionalLong` and `OptionalDouble` use `integer` with format `int32`, `integer` with format `int64`, and `number` with format `double`, respectively. Optional collection elements and map values are described under `items` and `additionalProperties`. The entry schema does not change the enclosing container's nullability: generated maps are marked nullable, and generated arrays keep their existing schema convention of marking the array itself nullable only when it is wrapped in an Optional.
+
+The conversion operates on the generic JSON schema tree (`Map`, `List` and scalar values as produced by `JsonMapper`); it does not convert JSON instances:
+
+* A typed `nullable: true` node includes `"null"` in its `type` union. Without `type`, `$ref` or `enum`, the converter emits `type: "null"`.
+* A nullable `$ref` becomes an `anyOf` with the relocated reference and a `{"type":"null"}` branch. Sibling constraints remain in place; if the node already has `anyOf`, the new union is added through `allOf`.
+* A nullable `enum` gains a JSON null member if absent, preserving the existing members.
 * `definitions` and the generated `schemas` container are renamed `$defs`,
 * `#/definitions/...` and `#/schemas/...` references are relocated to `#/$defs/...`,
 * a `$schema: https://json-schema.org/draft/2020-12/schema` header is added at the root when missing.
@@ -324,7 +397,7 @@ final Map<String, Object> converted = service.toJsonSchema202012(rawSchemaMap); 
 final var bundle = mapper.fromString(Object.class, json);
 final Map<String, Object> document = service.to2020Bundle((Map<String, Object>) bundle); // <2>
 ----
-<.> `nullable:true` becomes `type:["<base>","null"]`, refs become `#/$defs/...`,
+<.> Nullable nodes are projected as described above, and local generated refs become `#/$defs/...`.
 <.> the document gets a `$schema` header and a root `$defs` map holding every model keyed by its `$id`.
 
 The processor also ships a typed view (`RawBuildJsonSchema`) and a hand-written reflectionless `JsonCodec` (`RawBuildJsonSchemaJsonCodec`) so the generated schema payloads can be deserialized with a `JsonMapper` and then upgraded:

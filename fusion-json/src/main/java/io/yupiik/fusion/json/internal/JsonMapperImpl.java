@@ -34,6 +34,7 @@ import io.yupiik.fusion.json.internal.codec.LongJsonCodec;
 import io.yupiik.fusion.json.internal.codec.MapJsonCodec;
 import io.yupiik.fusion.json.internal.codec.ObjectJsonCodec;
 import io.yupiik.fusion.json.internal.codec.OffsetDateTimeJsonCodec;
+import io.yupiik.fusion.json.internal.codec.OptionalJsonCodec;
 import io.yupiik.fusion.json.internal.codec.RawMapJsonCodec;
 import io.yupiik.fusion.json.internal.codec.StringJsonCodec;
 import io.yupiik.fusion.json.internal.codec.ZonedDateTimeJsonCodec;
@@ -48,7 +49,10 @@ import io.yupiik.fusion.json.internal.parser.ValidatingParser;
 import io.yupiik.fusion.json.patch.JsonPatchOperation;
 import io.yupiik.fusion.json.serialization.ExtendedWriter;
 import io.yupiik.fusion.json.serialization.JsonCodec;
+import io.yupiik.fusion.json.serialization.JsonCodecFactory;
 import io.yupiik.fusion.json.serialization.MetadataJsonCodec;
+import io.yupiik.fusion.json.spi.JsonCodecMatcher;
+import io.yupiik.fusion.json.spi.JsonNullHandler;
 import io.yupiik.fusion.json.spi.Parser;
 
 import java.io.IOException;
@@ -74,12 +78,16 @@ import static java.util.function.Function.identity;
 import static java.util.stream.Collectors.toMap;
 
 public class JsonMapperImpl implements JsonMapper {
-    private final CollectionJsonCodec<Object, Collection<Object>> dynamicCollectionCodec =
+    private static final CollectionJsonCodec<Object, Collection<Object>> DYNAMIC_COLLECTION_CODEC =
             new CollectionJsonCodec<>(null, Collection.class, ArrayList::new);
+    private static final MapJsonCodec<Collection<Object>> DYNAMIC_COLLECTION_MAP_CODEC =
+            new MapJsonCodec<>(DYNAMIC_COLLECTION_CODEC);
     private final Map<Type, JsonCodec<?>> codecs;
     private final PendingCodecs pendingCodecs;
     // Eager overrides store the codec; pending overrides store only its registry key.
     private final Map<Class<?>, Object> collectionOverrides;
+    private final WriterCache writers;
+    private final JsonCodec.TypeCodecLookup writeLookup;
     private final Function<Reader, Parser> parserFactory;
     private final boolean serializeNulls;
     private final boolean ignoreCodecClose;
@@ -88,7 +96,8 @@ public class JsonMapperImpl implements JsonMapper {
     private final boolean rejectTrailingTokens;
     private final int maxDepth;
     private final boolean rejectUnknownFields;
-    private final Function<Class<?>, JsonCodec<?>> codecLookup = this::codecLookup; // avoids a lambda instance per (de)serialization
+    private final CodecLookup codecLookup = new CodecLookup(); // shared by all (de)serialization contexts
+    private final JsonNullHandler nullHandler;
     private final BufferProvider writeBuffers;
     private final ByteBufferProvider byteBuffers;
 
@@ -126,20 +135,23 @@ public class JsonMapperImpl implements JsonMapper {
                              final boolean rejectDuplicateKeys, final boolean rejectTrailingTokens, final int maxDepth,
                              final boolean rejectUnknownFields) {
         this(splitCodecs(codecs, false), parserFactory, serializeNulls, ignoreCodecClose, rejectIncompatibleValues,
-                rejectDuplicateKeys, rejectTrailingTokens, maxDepth, rejectUnknownFields);
+                rejectDuplicateKeys, rejectTrailingTokens, maxDepth, rejectUnknownFields, JsonNullHandler.DEFAULT);
     }
 
     private JsonMapperImpl(final CodecRegistry registry, final Function<Reader, Parser> parserFactory,
                            final boolean serializeNulls, final boolean ignoreCodecClose, final boolean rejectIncompatibleValues,
                            final boolean rejectDuplicateKeys, final boolean rejectTrailingTokens, final int maxDepth,
-                           final boolean rejectUnknownFields) {
+                           final boolean rejectUnknownFields, final JsonNullHandler nullHandler) {
         if (maxDepth < 0) {
             throw new IllegalArgumentException("maxDepth must be non-negative");
         }
         this.codecs = registry.ready();
         this.pendingCodecs = registry.pending();
         this.collectionOverrides = registry.collectionOverrides();
+        this.writers = registry.writers();
+        this.writeLookup = writers == null ? codecLookup : new WriteLookup();
         this.parserFactory = parserFactory;
+        this.nullHandler = nullHandler;
         this.serializeNulls = serializeNulls;
         this.ignoreCodecClose = ignoreCodecClose;
         this.rejectIncompatibleValues = rejectIncompatibleValues;
@@ -152,13 +164,22 @@ public class JsonMapperImpl implements JsonMapper {
     }
 
     public JsonMapperImpl(final Collection<JsonCodec<?>> jsonCodecs, final Configuration configuration) {
-        this(jsonCodecs, configuration, createReaderParserFunction(configuration));
+        this(jsonCodecs, configuration, null);
     }
 
     public JsonMapperImpl(final Collection<JsonCodec<?>> jsonCodecs,
                           final Configuration configuration,
                           final Function<Reader, Parser> readerParserFunction) {
-        this.parserFactory = readerParserFunction;
+        this(jsonCodecs, configuration, readerParserFunction, JsonNullHandler.DEFAULT);
+    }
+
+    /** A null parser factory or null handler selects the corresponding default. */
+    public JsonMapperImpl(final Collection<JsonCodec<?>> jsonCodecs,
+                          final Configuration configuration,
+                          final Function<Reader, Parser> readerParserFunction,
+                          final JsonNullHandler nullHandler) {
+        this.parserFactory = readerParserFunction == null ? createReaderParserFunction(configuration) : readerParserFunction;
+        this.nullHandler = nullHandler == null ? JsonNullHandler.DEFAULT : nullHandler;
         this.serializeNulls = false;
         this.ignoreCodecClose = false;
         this.rejectIncompatibleValues = configuration.get("fusion.json.rejectIncompatibleValues")
@@ -187,6 +208,8 @@ public class JsonMapperImpl implements JsonMapper {
         this.codecs = registry.ready();
         this.pendingCodecs = registry.pending();
         this.collectionOverrides = registry.collectionOverrides();
+        this.writers = registry.writers();
+        this.writeLookup = writers == null ? codecLookup : new WriteLookup();
         if (!registered.containsKey(Map.class)) {
             final var object = codecLookup(Object.class);
             if (object != null) {
@@ -205,6 +228,7 @@ public class JsonMapperImpl implements JsonMapper {
     protected Stream<JsonCodec<?>> builtInCodecs() {
         return Stream.of( // do not forget to update io.yupiik.fusion.framework.processor.internal.generator.JsonCodecGenerator if changing this
                 new StringJsonCodec(),
+                new StringJsonCodec.CharSequenceCodec(),
                 new IntegerJsonCodec(),
                 new LongJsonCodec(),
                 new DoubleJsonCodec(),
@@ -217,6 +241,10 @@ public class JsonMapperImpl implements JsonMapper {
                 new ZonedDateTimeJsonCodec(),
                 new OffsetDateTimeJsonCodec(),
                 new ObjectJsonCodec(),
+                new OptionalJsonCodec.Raw(),
+                OptionalJsonCodec.optionalInt(),
+                OptionalJsonCodec.optionalLong(),
+                OptionalJsonCodec.optionalDouble(),
                 new EnumJsonCodec<>(JsonPatchOperation.Operation.class, List.of(JsonPatchOperation.Operation.add, JsonPatchOperation.Operation.copy, JsonPatchOperation.Operation.move, JsonPatchOperation.Operation.remove, JsonPatchOperation.Operation.replace, JsonPatchOperation.Operation.test), Enum::name),
                 new JsonPatchOperation.Codec());
     }
@@ -335,47 +363,31 @@ public class JsonMapperImpl implements JsonMapper {
 
                     final var itemClass = entry.getValue().getClass();
                     // if at least one element does not match the type of the first item don't optimise it and go through object codec
-                    if (anyValueNotInstanceOf(map, itemClass)) {
+                    if (anyValueNotInstanceOf(map.values(), itemClass)) {
                         final JsonCodec jsonCodec = codecLookup(Object.class);
                         jsonCodec.write(map, newSerializationContext(writer));
                         return;
                     }
 
                     final var key = new Types.ParameterizedTypeImpl(Map.class, String.class, itemClass);
-                    final JsonCodec existing = codecLookup(key);
+                    final JsonCodec existing = writers == null ? codecLookup(key) : writers.mapCodec(key, this);
                     if (existing != null) {
                         existing.write(map, newSerializationContext(writer));
                         return;
                     }
 
-                    JsonCodec<?> itemCodec = codecLookup(itemClass);
+                    final var itemCodec = writeLookup.apply(itemClass);
                     if (itemCodec == null) {
-                        if (entry.getValue() instanceof Collection<?> coll) {
-                            if (coll.isEmpty()) {
-                                itemCodec = new CollectionJsonCodec<>(codecLookup(Object.class), Object.class, ArrayList::new);
-                            } else {
-                                final var type = coll.iterator().next();
-                                if (type == null) {
-                                    itemCodec = new CollectionJsonCodec<>(codecLookup(Object.class), Object.class, ArrayList::new);
-                                } else {
-                                    var clazz = type.getClass();
-                                    JsonCodec<?> nestedCodec = codecLookup(clazz);
-                                    if (nestedCodec == null && clazz.getName().startsWith("java.util.")) {
-                                        nestedCodec = codecLookup(Object.class);
-                                    }
-                                    if (nestedCodec == null) {
-                                        throw missingCodecException(clazz);
-                                    }
-                                    itemCodec = new CollectionJsonCodec<>(nestedCodec, clazz, ArrayList::new);
-                                }
-                            }
-                        } else {
-                            throw missingCodecException(itemClass);
+                        if (entry.getValue() instanceof Collection<?>) {
+                            // The implementation class says nothing about the items of this or future collections.
+                            DYNAMIC_COLLECTION_MAP_CODEC.write((Map) map, newSerializationContext(writer));
+                            return;
                         }
+                        throw missingCodecException(itemClass);
                     }
-                    final var wrapper = new MapJsonCodec<>(itemCodec);
-                    codecs.putIfAbsent(key, wrapper);
-                    wrapper.write((Map) map, newSerializationContext(writer));
+                    final var wrapper = new MapJsonCodec<>(key, itemClass, itemCodec, nullHandler);
+                    final JsonCodec selected = writers == null ? cacheCodec(key, wrapper) : writers.cacheMap(key, wrapper);
+                    selected.write(map, newSerializationContext(writer));
                     return;
                 }
 
@@ -398,7 +410,7 @@ public class JsonMapperImpl implements JsonMapper {
             }
 
             final var clazz = instance.getClass();
-            final var codec = (JsonCodec<A>) codecLookup(clazz);
+            final var codec = (JsonCodec<A>) writeLookup.apply(clazz);
             if (codec == null) {
                 throw missingCodecException(clazz);
             }
@@ -410,7 +422,7 @@ public class JsonMapperImpl implements JsonMapper {
     }
 
     private JsonCodec.SerializationContext newSerializationContext(final Writer writer) {
-        return new JsonCodec.SerializationContext(wrap(writer), codecLookup, serializeNulls);
+        return new JsonCodec.SerializationContext(wrap(writer), writeLookup, serializeNulls);
     }
 
     @SuppressWarnings("unchecked")
@@ -420,7 +432,7 @@ public class JsonMapperImpl implements JsonMapper {
                 if (item != null) {
                     final var override = collectionOverrides.get(item.getClass());
                     final var existing = (JsonCodec<Collection<?>>) (override instanceof Type type ? codecLookup(type) : override);
-                    if (existing != null) {
+                    if (existing != null && !anyValueNotInstanceOf(collection, item.getClass())) {
                         existing.write(collection, newSerializationContext(writer));
                         return;
                     }
@@ -428,7 +440,7 @@ public class JsonMapperImpl implements JsonMapper {
                 }
             }
         }
-        dynamicCollectionCodec.write((Collection<Object>) collection, newSerializationContext(writer));
+        DYNAMIC_COLLECTION_CODEC.write((Collection<Object>) collection, newSerializationContext(writer));
     }
 
     private static Map<Class<?>, Object> indexCollectionOverrides(final Map<Type, JsonCodec<?>> codecs) {
@@ -467,41 +479,13 @@ public class JsonMapperImpl implements JsonMapper {
         final var event = parser.next();
         if (event == Parser.Event.VALUE_NULL) {
             parser.ensureDocument(rejectTrailingTokens);
-            return (A) primitiveDefault(type);
+            return (A) nullHandler.nullValue(type);
         }
         parser.rewind(event);
         final var value = codec.read(new JsonCodec.DeserializationContext(
                 parser, codecLookup, rejectIncompatibleValues, rejectUnknownFields));
         parser.ensureDocument(rejectTrailingTokens);
         return value;
-    }
-
-    private Object primitiveDefault(final Type type) {
-        if (type == boolean.class) {
-            return false;
-        }
-        if (type == int.class) {
-            return 0;
-        }
-        if (type == long.class) {
-            return 0L;
-        }
-        if (type == float.class) {
-            return 0f;
-        }
-        if (type == double.class) {
-            return 0d;
-        }
-        if (type == byte.class) {
-            return (byte) 0;
-        }
-        if (type == short.class) {
-            return (short) 0;
-        }
-        if (type == char.class) {
-            return '\0';
-        }
-        return null;
     }
 
     private JsonCodec<?> readCodec(final Type type) {
@@ -518,19 +502,18 @@ public class JsonMapperImpl implements JsonMapper {
                 if (delegate == null) {
                     return null;
                 }
-                wrapper = new MapJsonCodec<>(delegate);
+                wrapper = new MapJsonCodec<>(type, arguments[1], delegate, nullHandler);
             } else if ((raw == List.class || raw == Collection.class || raw == Set.class) && arguments.length == 1) {
                 final var delegate = readCodec(arguments[0]);
                 if (delegate == null) {
                     return null;
                 }
-                wrapper = raw == Set.class ? new CollectionJsonCodec<>(delegate, Set.class, HashSet::new) :
-                        new CollectionJsonCodec<>(delegate, (Class<?>) raw, ArrayList::new);
+                wrapper = raw == Set.class ? new CollectionJsonCodec<>(type, arguments[0], delegate, HashSet::new, nullHandler) :
+                        new CollectionJsonCodec<>(type, arguments[0], delegate, ArrayList::new, nullHandler);
             } else {
                 return null;
             }
-            final var previous = codecs.putIfAbsent(type, wrapper);
-            return previous == null ? wrapper : previous;
+            return cacheCodec(type, wrapper);
         }
         return null;
     }
@@ -587,7 +570,109 @@ public class JsonMapperImpl implements JsonMapper {
 
     private JsonCodec<?> codecLookup(final Type type) {
         final var codec = codecs.get(type);
-        return codec != null ? codec : resolvePendingCodec(type);
+        if (codec != null) {
+            return codec;
+        }
+        final var pending = resolvePendingCodec(type);
+        if (pending != null || !(type instanceof ParameterizedType pt)) {
+            return pending;
+        }
+        if (!(codecLookup(pt.getRawType()) instanceof JsonCodecFactory factory)) {
+            return null;
+        }
+        final var wrapper = factory.create(pt, codecLookup);
+        return wrapper == null ? null : cacheCodec(type, wrapper);
+    }
+
+    private JsonCodec<?> cacheCodec(final Type type, final JsonCodec<?> wrapper) {
+        final var previous = codecs.putIfAbsent(type, wrapper);
+        return previous == null ? wrapper : previous;
+    }
+
+    private final class WriteLookup implements JsonCodec.TypeCodecLookup {
+        @Override
+        public JsonCodec<?> apply(final Class<?> type) {
+            final var cached = writers.cache.get(type);
+            return cached instanceof JsonCodec<?> codec ? codec : resolve(type, cached);
+        }
+
+        private JsonCodec<?> resolve(final Class<?> type, final Object cached) {
+            if (cached != null) {
+                return writers.unwrap(type, cached);
+            }
+            final var exact = codecLookup(type);
+            if (exact != null) {
+                writers.cache.putIfAbsent(type, exact);
+                return exact;
+            }
+            return writers.unwrap(type, writers.cache.computeIfAbsent(type, writers));
+        }
+
+        @Override
+        public JsonCodec<?> lookup(final Type type) {
+            return readCodec(type);
+        }
+    }
+
+    // Keep inferred writers (including Map<String, Implementation>) out of the read registry.
+    private static final class WriterCache implements Function<Class<?>, Object> {
+        private static final Object MISSING = new Object();
+        private static final Object AMBIGUOUS = new Object();
+        private final ConcurrentHashMap<Class<?>, Object> cache = new ConcurrentHashMap<>();
+        private final ConcurrentHashMap<Type, JsonCodec<?>> maps = new ConcurrentHashMap<>();
+        private final JsonCodecMatcher[] matchers;
+
+        private WriterCache(final JsonCodecMatcher[] matchers) {
+            this.matchers = matchers;
+        }
+
+        @Override
+        public Object apply(final Class<?> type) {
+            Object result = MISSING;
+            for (final var matcher : matchers) {
+                if (matcher.supports(type)) {
+                    if (result != MISSING) {
+                        return AMBIGUOUS;
+                    }
+                    result = matcher;
+                }
+            }
+            return result;
+        }
+
+        private JsonCodec<?> unwrap(final Class<?> type, final Object result) {
+            if (result == AMBIGUOUS) {
+                throw new IllegalStateException("Ambiguous JSON writers for " + type.getName());
+            }
+            return result == MISSING ? null : (JsonCodec<?>) result;
+        }
+
+        private JsonCodec<?> mapCodec(final Type key, final JsonMapperImpl mapper) {
+            final var cached = maps.get(key);
+            return cached == null ? mapper.codecLookup(key) : cached;
+        }
+
+        private JsonCodec<?> cacheMap(final Type key, final JsonCodec<?> codec) {
+            final var previous = maps.putIfAbsent(key, codec);
+            return previous == null ? codec : previous;
+        }
+    }
+
+    private final class CodecLookup implements JsonCodec.TypeCodecLookup, JsonNullHandler {
+        @Override
+        public JsonCodec<?> apply(final Class<?> type) {
+            return codecLookup(type);
+        }
+
+        @Override
+        public JsonCodec<?> lookup(final Type type) {
+            return readCodec(type);
+        }
+
+        @Override
+        public Object nullValue(final Type type) {
+            return nullHandler.nullValue(type);
+        }
     }
 
     private JsonCodec<?> resolvePendingCodec(final Type type) {
@@ -611,8 +696,11 @@ public class JsonMapperImpl implements JsonMapper {
 
     private static CodecRegistry splitCodecs(final Map<Type, JsonCodec<?>> registered, final boolean copyReady) {
         final var overrides = indexCollectionOverrides(registered);
+        final var matchers = registered.values().stream().filter(JsonCodecMatcher.class::isInstance)
+                .map(JsonCodecMatcher.class::cast).toArray(JsonCodecMatcher[]::new);
+        final var writers = matchers.length == 0 ? null : new WriterCache(matchers);
         if (!copyReady && registered.values().stream().noneMatch(MetadataJsonCodec.Lazy.class::isInstance)) {
-            return new CodecRegistry(registered, null, overrides);
+            return new CodecRegistry(registered, null, overrides, writers);
         }
         final var ready = new ConcurrentHashMap<Type, JsonCodec<?>>();
         final var pending = new ConcurrentHashMap<Type, MetadataJsonCodec.Lazy<?>>();
@@ -627,10 +715,11 @@ public class JsonMapperImpl implements JsonMapper {
                 ready.put(type, codec);
             }
         });
-        return new CodecRegistry(ready, pending.isEmpty() ? null : new PendingCodecs(pending, closeable), overrides);
+        return new CodecRegistry(ready, pending.isEmpty() ? null : new PendingCodecs(pending, closeable), overrides, writers);
     }
 
-    private record CodecRegistry(Map<Type, JsonCodec<?>> ready, PendingCodecs pending, Map<Class<?>, Object> collectionOverrides) {
+    private record CodecRegistry(Map<Type, JsonCodec<?>> ready, PendingCodecs pending, Map<Class<?>, Object> collectionOverrides,
+                                 WriterCache writers) {
     }
 
     private static final class PendingCodecs {
@@ -647,8 +736,8 @@ public class JsonMapperImpl implements JsonMapper {
         return new IllegalStateException("No codec for '" + type.getTypeName() + "', did you forget to mark it @JsonModel");
     }
 
-    private boolean anyValueNotInstanceOf(final Map<?, ?> map, final Class<?> itemClass) {
-        for (final var v : map.values()) {
+    private boolean anyValueNotInstanceOf(final Iterable<?> values, final Class<?> itemClass) {
+        for (final var v : values) {
             if (v != null && !itemClass.isInstance(v)) {
                 return true;
             }
@@ -776,9 +865,10 @@ public class JsonMapperImpl implements JsonMapper {
 
         @Override
         public JsonMapper build() {
-            return new JsonMapperImpl(new CodecRegistry(parent.codecs, parent.pendingCodecs, parent.collectionOverrides),
+            return new JsonMapperImpl(new CodecRegistry(parent.codecs, parent.pendingCodecs, parent.collectionOverrides, parent.writers),
                     parent.parserFactory, serializeNulls, true,
-                    rejectIncompatibleValues, rejectDuplicateKeys, rejectTrailingTokens, maxDepth, rejectUnknownFields);
+                    rejectIncompatibleValues, rejectDuplicateKeys, rejectTrailingTokens, maxDepth, rejectUnknownFields,
+                    parent.nullHandler);
         }
     }
 }

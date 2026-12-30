@@ -19,16 +19,21 @@ import io.yupiik.fusion.framework.api.Instance;
 import io.yupiik.fusion.framework.api.RuntimeContainer;
 import io.yupiik.fusion.framework.api.configuration.Configuration;
 import io.yupiik.fusion.framework.api.container.FusionBean;
+import io.yupiik.fusion.framework.api.container.Types;
 import io.yupiik.fusion.framework.api.scope.ApplicationScoped;
 import io.yupiik.fusion.json.JsonMapper;
 import io.yupiik.fusion.json.internal.JsonMapperImpl;
 import io.yupiik.fusion.json.serialization.JsonCodec;
+import io.yupiik.fusion.json.spi.JsonNullHandler;
 
 import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 public class JsonMapperBean implements FusionBean<JsonMapper> {
+    private static final Type NULL_HANDLER = new Types.ParameterizedTypeImpl(Optional.class, JsonNullHandler.class);
+
     @Override
     public Type type() {
         return JsonMapper.class;
@@ -46,7 +51,15 @@ public class JsonMapperBean implements FusionBean<JsonMapper> {
         dependents.add(codecs);
         final var conf = container.lookup(Configuration.class);
         dependents.add(conf);
-        return new JsonMapperImpl(new ArrayList<>(codecs.instance()), conf.instance());
+        final var nullHandler = container.<Optional<JsonNullHandler>>lookup(NULL_HANDLER);
+        final var handler = nullHandler.instance();
+        if (handler.isEmpty()) {
+            nullHandler.close();
+        } else {
+            dependents.add(nullHandler);
+        }
+        return new JsonMapperImpl(new ArrayList<>(codecs.instance()), conf.instance(), null,
+                handler.orElse(JsonNullHandler.DEFAULT));
     }
 
     @Override

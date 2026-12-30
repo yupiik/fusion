@@ -19,6 +19,7 @@ import io.yupiik.fusion.json.JsonException;
 import io.yupiik.fusion.json.internal.JsonStrings;
 import io.yupiik.fusion.json.serialization.ExtendedWriter;
 import io.yupiik.fusion.json.serialization.JsonCodec;
+import io.yupiik.fusion.json.spi.JsonNullHandler;
 import io.yupiik.fusion.json.spi.Parser;
 
 import java.io.IOException;
@@ -30,6 +31,10 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.IntUnaryOperator;
@@ -42,6 +47,7 @@ public abstract class BaseJsonCodec<A> implements JsonCodec<A> {
     protected static final char[] TRUE = "true".toCharArray();
     protected static final char[] FALSE = "false".toCharArray();
     private static final char[] LONG_MIN_VALUE = String.valueOf(Long.MIN_VALUE).toCharArray();
+    private static final Object UNRESOLVED_NULL = new Object();
 
     protected final Type type;
 
@@ -476,13 +482,14 @@ public abstract class BaseJsonCodec<A> implements JsonCodec<A> {
     }
 
     protected <T> List<T> readList(final DeserializationContext context, final Class<T> itemType) throws IOException {
-        return readCollection(context, new ArrayList<>(), context.codec(itemType));
+        return readCollection(context, new ArrayList<>(), itemType, context.codec(itemType));
     }
 
     protected <T> Set<T> readSet(final DeserializationContext context, final Class<T> itemType) throws IOException {
-        return readCollection(context, new HashSet<>(), context.codec(itemType));
+        return readCollection(context, new HashSet<>(), itemType, context.codec(itemType));
     }
 
+    @SuppressWarnings("unchecked")
     protected <T> Map<String, T> readMap(final DeserializationContext context, final Class<T> valueType) throws IOException {
         final var delegate = context.codec(valueType);
         final var reader = context.parser();
@@ -491,16 +498,23 @@ public abstract class BaseJsonCodec<A> implements JsonCodec<A> {
         }
 
         final var instance = new LinkedHashMap<String, T>();
+        Object nullValue = UNRESOLVED_NULL;
         Parser.Event event;
         while (reader.hasNext() && (event = reader.next()) != Parser.Event.END_OBJECT) {
-            reader.rewind(event);
-
-            final var keyEvent = reader.next();
-            if (keyEvent != Parser.Event.KEY_NAME) {
-                throw new IllegalStateException("Expected=KEY_NAME, but got " + keyEvent);
+            if (event != Parser.Event.KEY_NAME) {
+                throw new IllegalStateException("Expected=KEY_NAME, but got " + event);
             }
             final var key = reader.getString();
-            instance.put(key, readNullable(context, delegate));
+            event = nextValue(reader);
+            if (event == Parser.Event.VALUE_NULL) {
+                if (nullValue == UNRESOLVED_NULL) {
+                    nullValue = context.nullValue(valueType);
+                }
+                instance.put(key, (T) nullValue);
+            } else {
+                reader.rewind(event);
+                instance.put(key, delegate.read(context));
+            }
         }
         return instance;
     }
@@ -521,22 +535,31 @@ public abstract class BaseJsonCodec<A> implements JsonCodec<A> {
             if (keyEvent != Parser.Event.KEY_NAME) {
                 throw new IllegalStateException("Expected=KEY_NAME, but got " + keyEvent);
             }
-            instance.put(reader.getString(), readCollection(context, new ArrayList<>(), delegate));
+            instance.put(reader.getString(), readCollection(context, new ArrayList<>(), itemType, delegate));
         }
         return instance;
     }
 
+    @SuppressWarnings("unchecked")
     private <T, C extends Collection<T>> C readCollection(final DeserializationContext context, final C instance,
-                                                           final JsonCodec<T> delegate) throws IOException {
+                                                           final Class<T> itemType, final JsonCodec<T> delegate) throws IOException {
         final var reader = context.parser();
         if (readNullOrStart(reader, Parser.Event.START_ARRAY)) {
             return null;
         }
 
+        Object nullValue = UNRESOLVED_NULL;
         Parser.Event event;
         while (reader.hasNext() && (event = reader.next()) != Parser.Event.END_ARRAY) {
-            reader.rewind(event);
-            instance.add(readNullable(context, delegate));
+            if (event == Parser.Event.VALUE_NULL) {
+                if (nullValue == UNRESOLVED_NULL) {
+                    nullValue = context.nullValue(itemType);
+                }
+                instance.add((T) nullValue);
+            } else {
+                reader.rewind(event);
+                instance.add(delegate.read(context));
+            }
         }
         return instance;
     }
@@ -555,17 +578,11 @@ public abstract class BaseJsonCodec<A> implements JsonCodec<A> {
         return false;
     }
 
-    private <T> T readNullable(final DeserializationContext context, final JsonCodec<T> delegate) throws IOException {
-        final var parser = context.parser();
+    private static Parser.Event nextValue(final Parser parser) {
         if (!parser.hasNext()) {
             throw new JsonException("No value");
         }
-        final var event = parser.next();
-        if (event == Parser.Event.VALUE_NULL) {
-            return null;
-        }
-        parser.rewind(event);
-        return delegate.read(context);
+        return parser.next();
     }
 
     public enum ContainerKind {
@@ -610,8 +627,14 @@ public abstract class BaseJsonCodec<A> implements JsonCodec<A> {
             Class<?> delegateType,
             Function<A, Object> accessor,
             int order,
-            char[] keyPrefix
+            char[] keyPrefix,
+            Type declaredType
     ) {
+        public FieldMeta(final char[] jsonName, final int slotIndex, final ContainerKind container, final ValueKind valueKind,
+                         final boolean isWrapper, final boolean isOthers, final Class<?> delegateType,
+                         final Function<A, Object> accessor, final int order, final char[] keyPrefix) {
+            this(jsonName, slotIndex, container, valueKind, isWrapper, isOthers, delegateType, accessor, order, keyPrefix, null);
+        }
     }
 
     // keys are sorted by length at generation time and the codec passes a generated length -> first index
@@ -625,20 +648,23 @@ public abstract class BaseJsonCodec<A> implements JsonCodec<A> {
     protected <A> A readObject(final DeserializationContext context, final char[][] keys, final IntUnaryOperator keyLengths,
                                final FieldMeta<A>[] fields, final Function<Object[], A> factory,
                                final Set<String> ignoredNames) throws IOException {
+        return readObject(context, keys, keyLengths, fields, factory, ignoredNames, null, -1);
+    }
+
+    protected <A> A readObject(final DeserializationContext context, final char[][] keys, final IntUnaryOperator keyLengths,
+                               final FieldMeta<A>[] fields, final Function<Object[], A> factory,
+                               final Set<String> ignoredNames, final Object[] defaults, int othersSlot) throws IOException {
         final var parser = context.parser();
         if (readNullOrStart(parser, Parser.Event.START_OBJECT)) {
             return null;
         }
 
-        final var slots = new Object[fields.length];
-        int othersSlot = -1;
-        for (int i = 0; i < fields.length; i++) {
-            if (fields[i].isOthers()) {
-                othersSlot = i;
-            } else if (fields[i].container() == ContainerKind.VALUE) {
-                final var slot = fields[i].slotIndex();
-                slots[slot] = defaultValue(fields[i]);
-            }
+        final Object[] slots;
+        if (defaults != null) {
+            slots = defaults.clone();
+        } else {
+            slots = new Object[fields.length];
+            othersSlot = initializeDefaults(fields, slots);
         }
         final var others = othersSlot >= 0 ? new LinkedHashMap<String, Object>() : null;
 
@@ -648,9 +674,26 @@ public abstract class BaseJsonCodec<A> implements JsonCodec<A> {
         Parser.Event event;
         while (parser.hasNext()) {
             event = parser.next();
-            if (key >= 0 && (context.rejectIncompatibleValues() || fields[key].valueKind() == ValueKind.NUMBER) &&
-                    event != Parser.Event.KEY_NAME) {
-                validateValue(fields[key], event);
+            if (key >= 0 && event != Parser.Event.KEY_NAME) {
+                final var field = fields[key];
+                final var declared = field.declaredType();
+                if (declared != null) {
+                    if (event == Parser.Event.VALUE_NULL) {
+                        slots[field.slotIndex()] = context.nullValue(declared);
+                    } else {
+                        final var codec = context.codec(declared);
+                        if (codec == null) {
+                            throw missingFieldCodec(field);
+                        }
+                        parser.rewind(event);
+                        slots[field.slotIndex()] = codec.read(context);
+                    }
+                    key = -1;
+                    continue;
+                }
+                if (context.rejectIncompatibleValues() || field.valueKind() == ValueKind.NUMBER) {
+                    validateValue(field, event);
+                }
             }
             switch (event) {
                 case KEY_NAME -> {
@@ -793,7 +836,24 @@ public abstract class BaseJsonCodec<A> implements JsonCodec<A> {
         }
     }
 
-    private Object defaultValue(final FieldMeta<?> field) {
+    // Only immutable missing-field defaults belong in the template.
+    protected static int initializeDefaults(final FieldMeta<?>[] fields, final Object[] slots) {
+        int othersIndex = -1;
+        for (int i = 0; i < fields.length; i++) {
+            final var field = fields[i];
+            if (field.isOthers()) {
+                othersIndex = i;
+            } else if (field.container() == ContainerKind.VALUE) {
+                slots[field.slotIndex()] = defaultValue(field);
+            }
+        }
+        return othersIndex;
+    }
+
+    private static Object defaultValue(final FieldMeta<?> field) {
+        if (field.declaredType() != null) {
+            return JsonNullHandler.DEFAULT.nullValue(field.declaredType());
+        }
         if (field.container() != ContainerKind.VALUE || field.isWrapper()) {
             return null;
         }
@@ -807,11 +867,12 @@ public abstract class BaseJsonCodec<A> implements JsonCodec<A> {
     }
 
     private void validateValue(final FieldMeta<?> field, final Parser.Event event) {
-        final int expected = field.container() == ContainerKind.VALUE ?
-                field.valueKind().acceptedEvents : field.container().acceptedEvents;
+        final var container = field.container();
+        final var valueKind = field.valueKind();
+        final int expected = container == ContainerKind.VALUE ? valueKind.acceptedEvents : container.acceptedEvents;
         if ((expected & (1 << event.ordinal())) == 0) {
             throw new JsonException("Incompatible " + event + " for member '" + new String(field.jsonName()) +
-                    "' (" + field.container() + "/" + field.valueKind() + ")");
+                    "' (" + container + "/" + valueKind + ")");
         }
     }
 
@@ -875,7 +936,10 @@ public abstract class BaseJsonCodec<A> implements JsonCodec<A> {
                 case DOUBLE -> writeValue(first, field.keyPrefix(), ((Number) value).doubleValue(), context);
                 case BOOLEAN -> writeValue(first, field.keyPrefix(), (Boolean) value, context);
                 case STRING -> writeString(first, field.keyPrefix(), (CharSequence) value, context);
-                case ENUM, BIG_DECIMAL, NUMBER, LOCAL_DATE, LOCAL_DATE_TIME, OFFSET_DATE_TIME, ZONED_DATE_TIME, MODEL, GENERIC_OBJECT ->
+                case GENERIC_OBJECT -> field.declaredType() == null ?
+                        writeWithCodec(first, field.keyPrefix(), value, (Class<Object>) field.delegateType(), context) :
+                        writeDeclared(first, field, value, context);
+                case ENUM, BIG_DECIMAL, NUMBER, LOCAL_DATE, LOCAL_DATE_TIME, OFFSET_DATE_TIME, ZONED_DATE_TIME, MODEL ->
                         writeWithCodec(first, field.keyPrefix(), value, (Class<Object>) field.delegateType(), context);
             };
             case LIST, SET -> {
@@ -913,5 +977,32 @@ public abstract class BaseJsonCodec<A> implements JsonCodec<A> {
                         (Map<String, ? extends Collection<?>>) value, (Class<Object>) field.delegateType(), context);
             }
         };
+    }
+
+    private boolean writeDeclared(final boolean first, final FieldMeta<?> field, final Object value,
+                                  final SerializationContext context) throws IOException {
+        if (isEmptyOptional(value)) {
+            return writeNullAttribute(first, field.keyPrefix(), context);
+        }
+        final var codec = context.codec(field.declaredType());
+        if (codec == null) {
+            throw missingFieldCodec(field);
+        }
+        final var next = separator(first, context);
+        context.writer().write(field.keyPrefix());
+        codec.write(value, context);
+        return next;
+    }
+
+    private static boolean isEmptyOptional(final Object value) {
+        return (value instanceof Optional<?> optional && optional.isEmpty()) ||
+                (value instanceof OptionalInt integer && integer.isEmpty()) ||
+                (value instanceof OptionalLong longValue && longValue.isEmpty()) ||
+                (value instanceof OptionalDouble doubleValue && doubleValue.isEmpty());
+    }
+
+    private IllegalStateException missingFieldCodec(final FieldMeta<?> field) {
+        return new IllegalStateException("No codec for '" + field.declaredType().getTypeName() +
+                "' for JSON member '" + new String(field.jsonName()) + "' of '" + type.getTypeName() + "'");
     }
 }

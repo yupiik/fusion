@@ -68,6 +68,8 @@ public final class MetadataJsonCodec<A> extends BaseJsonCodec<A> {
 
     private final char[][] keys;
     private final FieldMeta<A>[] readFields;
+    private final Object[] defaults;
+    private final int othersSlot;
     private final FieldMeta<A>[] writeFields;
     private final IntUnaryOperator keyLengths;
     private final Function<Object[], A> factory;
@@ -131,6 +133,7 @@ public final class MetadataJsonCodec<A> extends BaseJsonCodec<A> {
             }
         }
         readFields = (FieldMeta<A>[]) new FieldMeta<?>[ordered.size()];
+        defaults = new Object[ordered.size()];
         final var byId = new HashMap<Integer, FieldMeta<A>>();
         for (int i = 0; i < ordered.size(); i++) {
             final var property = ordered.get(i);
@@ -139,12 +142,14 @@ public final class MetadataJsonCodec<A> extends BaseJsonCodec<A> {
                     BaseJsonCodec.ContainerKind.valueOf(property.container().name()),
                     BaseJsonCodec.ValueKind.valueOf(property.valueKind().name()), property.wrapper(), property.others(),
                     property.delegateType(), property.ignored() ? null : Objects.requireNonNull(accessors.get(property.slotIndex())), 0,
-                    property.others() || property.ignored() ? null : (JsonStrings.escape(property.jsonName()) + ':').toCharArray());
+                    property.others() || property.ignored() ? null : (JsonStrings.escape(property.jsonName()) + ':').toCharArray(),
+                    property.declaredType());
             readFields[i] = field;
             if (!property.ignored()) {
                 byId.put(property.id(), field);
             }
         }
+        othersSlot = initializeDefaults(readFields, defaults);
         writeFields = (FieldMeta<A>[]) new FieldMeta<?>[writeOrder.length];
         for (int i = 0; i < writeOrder.length; i++) {
             final var field = byId.remove(writeOrder[i]);
@@ -160,7 +165,7 @@ public final class MetadataJsonCodec<A> extends BaseJsonCodec<A> {
 
     @Override
     public A read(final DeserializationContext context) throws IOException {
-        return readObject(context, keys, keyLengths, readFields, factory, ignoredNames);
+        return readObject(context, keys, keyLengths, readFields, factory, ignoredNames, defaults, othersSlot);
     }
 
     @Override
@@ -184,7 +189,17 @@ public final class MetadataJsonCodec<A> extends BaseJsonCodec<A> {
      * Ignored properties still participate in constructor default initialization, but never access the model.
      */
     public record Property(int id, String jsonName, int slotIndex, ContainerKind container, ValueKind valueKind,
-                           boolean wrapper, boolean others, boolean ignored, Class<?> delegateType) {
+                           boolean wrapper, boolean others, boolean ignored, Class<?> delegateType, Type declaredType) {
+        // Keep the constructor descriptor referenced by existing generated holders.
+        public Property(final int id, final String jsonName, final int slotIndex, final ContainerKind container, final ValueKind valueKind,
+                        final boolean wrapper, final boolean others, final boolean ignored, final Class<?> delegateType) {
+            this(id, jsonName, slotIndex, container, valueKind, wrapper, others, ignored, delegateType, null);
+        }
+
+        public Property(final int id, final String jsonName, final int slotIndex, final boolean ignored, final Type declaredType) {
+            this(id, jsonName, slotIndex, ContainerKind.VALUE, ValueKind.GENERIC_OBJECT, true, false, ignored, null,
+                    Objects.requireNonNull(declaredType));
+        }
     }
 
 }

@@ -62,6 +62,7 @@ import io.yupiik.fusion.framework.processor.internal.generator.MethodBeanGenerat
 import io.yupiik.fusion.framework.processor.internal.generator.ModuleGenerator;
 import io.yupiik.fusion.framework.processor.internal.generator.PersistenceEntityGenerator;
 import io.yupiik.fusion.framework.processor.internal.generator.SubclassGenerator;
+import io.yupiik.fusion.framework.processor.internal.json.CustomJsonTypes;
 import io.yupiik.fusion.framework.processor.internal.json.JsonMapperFacade;
 import io.yupiik.fusion.framework.processor.internal.json.JsonStrings;
 import io.yupiik.fusion.framework.processor.internal.meta.Docs;
@@ -149,6 +150,7 @@ import static javax.tools.StandardLocation.CLASS_OUTPUT;
         "fusion.generateBeanForJsonRpcEndpoints", // if not false all JSON-RPC methods (@JsonRpc) will get a bean
         "fusion.generateBeanForPersistenceEntities", // if not false all persistence entities (@Table) will get a bean
         "fusion.generatePartialOpenRPC", // if not false {schemas:[...],methods:[]} is generated in the location set there or META-INF/fusion/jsonrpc/openrpc.json
+        "fusion.json.customTypes",
         "fusion.generateJsonSchemas", // if not false {schemas:[...]} is generated in the location set there or META-INF/fusion/json/schemas.json
         "fusion.generateBeanForJsonCodec", // if not false a bean will be generated for the JSON codecs and make them available to JsonMapper
         "fusion.generateConfigurationDocMetadata", // if not false it will generate a JSON metadata for configuration, by default in META-INF/fusion/configuration/documentation.json else in the value set to the option
@@ -211,6 +213,7 @@ public class InternalFusionProcessor extends AbstractProcessor {
     private boolean emitNotes;
     private boolean generateBeansForConfiguration;
     private boolean beanForJsonCodecs;
+    private Map<String, JsonSchema> customJsonTypes;
     private boolean beanForHttpEndpoints;
     private boolean beanForCliCommands;
     private boolean beanForJsonRpcEndpoints;
@@ -1167,7 +1170,7 @@ public class InternalFusionProcessor extends AbstractProcessor {
             final var schemas = allJsonSchemas == null ? null : new HashMap<String, JsonSchema>();
             final var generator = new JsonCodecGenerator(
                     processingEnv, elements, metadataContributorRegistry, names.packageName(), names.className(), element, knownJsonModels, schemas,
-                    beanForJsonCodecs);
+                    beanForJsonCodecs, customJsonTypes());
             final var generation = generator.get();
             if (schemas != null && !schemas.isEmpty()) {
                 allJsonSchemas.putAll(schemas.entrySet().stream()
@@ -1261,7 +1264,7 @@ public class InternalFusionProcessor extends AbstractProcessor {
             final var generation = new JsonRpcEndpointGenerator(
                     processingEnv, elements, metadataContributorRegistry, beanForJsonRpcEndpoints,
                     names.packageName(), names.className() + "$" + method.getSimpleName(), method,
-                    this::isJsonModelKnown, partialOpenRPC, identifiedJsonSchemas)
+                    this::isJsonModelKnown, partialOpenRPC, identifiedJsonSchemas, customJsonTypes())
                     .get();
             writeGeneratedClass(method, generation.endpoint());
 
@@ -1592,9 +1595,17 @@ public class InternalFusionProcessor extends AbstractProcessor {
                 ((key instanceof String s) && s.contains("$") && test.test(s.replace('$', '.')));
     }
 
+    private Map<String, JsonSchema> customJsonTypes() {
+        if (customJsonTypes == null) {
+            customJsonTypes = processingEnv.getElementUtils().getTypeElement("io.yupiik.fusion.json.JsonMapper") == null ?
+                    Map.of() : CustomJsonTypes.load(processingEnv.getOptions().get("fusion.json.customTypes"));
+        }
+        return customJsonTypes;
+    }
+
     private boolean isJsonModelKnown(final String name) { // works thanks containsInnerClass() wiring
         // Optional schema caches may outlive a model's annotation; they are not discovery metadata.
-        return knownJsonModels.contains(name) || jsonModels.containsKey(name);
+        return knownJsonModels.contains(name) || jsonModels.containsKey(name) || customJsonTypes().containsKey(name);
     }
 
     private String findOrCreateModuleName() {

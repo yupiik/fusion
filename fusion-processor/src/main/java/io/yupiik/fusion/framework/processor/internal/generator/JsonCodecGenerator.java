@@ -32,6 +32,7 @@ import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.TypeElement;
 import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.TypeKind;
 import javax.lang.model.type.TypeMirror;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -43,6 +44,10 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalDouble;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -80,12 +85,13 @@ public class JsonCodecGenerator extends BaseGenerator implements Supplier<BaseGe
     private final Collection<String> models;
     private final Map<String, JsonSchema> jsonSchemas;
     private final boolean generateBean;
+    private final Map<String, JsonSchema> customTypes;
 
     public JsonCodecGenerator(final ProcessingEnvironment processingEnv, final Elements elements,
                               final MetadataContributorRegistry metadataContributorRegistry,
                               final String packageName, final String className, final TypeElement element,
                               final Collection<String> models, final Map<String, JsonSchema> jsonSchemasCollector,
-                              final boolean generateBean) {
+                              final boolean generateBean, final Map<String, JsonSchema> customTypes) {
         super(processingEnv, elements, metadataContributorRegistry);
         this.packageName = packageName;
         this.className = className;
@@ -93,6 +99,7 @@ public class JsonCodecGenerator extends BaseGenerator implements Supplier<BaseGe
         this.models = models;
         this.jsonSchemas = jsonSchemasCollector;
         this.generateBean = generateBean;
+        this.customTypes = customTypes;
     }
 
     @Override
@@ -103,17 +110,18 @@ public class JsonCodecGenerator extends BaseGenerator implements Supplier<BaseGe
                 .map(constructor -> constructor.getParameters().stream().map(it -> {
                     final var javaName = it.getSimpleName().toString();
                     final var type = it.asType();
+                    final var optionalSchema = needsDeclaredType(type) ? optionalSchema(type) : null;
                     return new Param(javaName,
                             ofNullable(it.getAnnotation(JsonProperty.class)).map(JsonProperty::value)
                                     .filter(Predicate.not(String::isBlank)).orElse(javaName),
-                            type, typeOf(type.toString(), type),
+                            type, optionalSchema == null ? typeOf(type.toString(), type) : null, optionalSchema,
                             it.getAnnotation(JsonOthers.class) != null, it.getAnnotation(JsonIgnore.class) != null,
                             ofNullable(it.getAnnotation(Property.class))
                                     .map(i -> i.documentation() + (i.required() ? " This attribute is required." : "")).orElse(null),
                             ofNullable(it.getAnnotation(JsonProperty.class)).map(JsonProperty::order).orElse(Integer.MIN_VALUE));
                 }).toList()).orElse(List.of());
         for (final var param : params) {
-            if (param.others() && !(param.types().paramType() == ParamType.MAP &&
+            if (param.others() && !(param.types() != null && param.types().paramType() == ParamType.MAP &&
                     param.types().paramTypeDef() == ParamTypeDef.GENERIC_OBJECT &&
                     Object.class.getName().equals(param.types().argTypeIfNotValue().toString()))) {
                 throw new IllegalArgumentException("Unsupported attribute: '" + param.javaName() + "' in '" + modelClass +
@@ -155,7 +163,11 @@ public class JsonCodecGenerator extends BaseGenerator implements Supplier<BaseGe
                         .thenComparing(Param::javaName)).toList();
         final var properties = read.stream().map(p -> {
             final var slot = params.indexOf(p);
-            return "new " + RUNTIME + ".Property(" + slot + ", " + literal(p.jsonName()) + ", " + slot + ", " +
+            final var prefix = "new " + RUNTIME + ".Property(" + slot + ", " + literal(p.jsonName()) + ", " + slot + ", ";
+            if (p.optionalSchema() != null) {
+                return prefix + p.ignored() + ", " + typeExpression(p.type()) + ")";
+            }
+            return prefix +
                     RUNTIME + ".ContainerKind." + p.types().paramType().name() + ", " +
                     RUNTIME + ".ValueKind." + p.types().paramTypeDef().name() + ", " + isJavaLangWrapper(p.type()) + ", " +
                     p.others() + ", " + p.ignored() + ", " + delegateTypeExpr(p) + ")";
@@ -286,9 +298,99 @@ public class JsonCodecGenerator extends BaseGenerator implements Supplier<BaseGe
         return new ParamTypes(ParamType.VALUE, ParamTypeDef.of(typeString, processingEnv.getTypeUtils().asElement(raw), models), null);
     }
 
+    private boolean needsDeclaredType(final TypeMirror type) {
+        return type instanceof DeclaredType declared &&
+                (optionalRawName(rawName(declared)) || customTypes.containsKey(rawName(declared)) ||
+                        declared.getTypeArguments().stream().anyMatch(this::needsDeclaredType));
+    }
+
+    private static boolean optionalRawName(final String name) {
+        return Optional.class.getName().equals(name) || OptionalInt.class.getName().equals(name) ||
+                OptionalLong.class.getName().equals(name) || OptionalDouble.class.getName().equals(name);
+    }
+
+    private static String rawName(final DeclaredType type) {
+        return ((TypeElement) type.asElement()).getQualifiedName().toString();
+    }
+
+    private OptionalSchema optionalSchema(final TypeMirror type) {
+        if (type instanceof DeclaredType declared) {
+            final var raw = rawName(declared);
+            final var args = declared.getTypeArguments();
+            if (optionalRawName(raw)) {
+                final var types = processingEnv.getTypeUtils();
+                final var payload = switch (raw) {
+                    case "java.util.OptionalInt" -> types.getPrimitiveType(TypeKind.INT);
+                    case "java.util.OptionalLong" -> types.getPrimitiveType(TypeKind.LONG);
+                    case "java.util.OptionalDouble" -> types.getPrimitiveType(TypeKind.DOUBLE);
+                    default -> args.isEmpty() ? processingEnv.getElementUtils().getTypeElement(Object.class.getName()).asType() : args.get(0);
+                };
+                final var schema = optionalSchema(payload);
+                if (schema.wrapped()) {
+                    throw new IllegalArgumentException("Nested Optional wrappers cannot be distinguished on the wire: " + type);
+                }
+                return new OptionalSchema(schema.type(), schema.container(), schema.valueKind(), schema.element(), true, schema.custom());
+            }
+            if (args.size() == 1 && (List.class.getName().equals(raw) || Set.class.getName().equals(raw) || Collection.class.getName().equals(raw))) {
+                return new OptionalSchema(type, Set.class.getName().equals(raw) ? ParamType.SET : ParamType.LIST,
+                    null, optionalSchema(args.get(0)), false, null);
+            }
+            if (args.size() == 2 && Map.class.getName().equals(raw) && String.class.getName().equals(args.get(0).toString())) {
+                return new OptionalSchema(type, ParamType.MAP, null, optionalSchema(args.get(1)), false, null);
+            }
+            if (!args.isEmpty()) {
+                throw new IllegalArgumentException("Unsupported Optional payload or container: " + type);
+            }
+        }
+        final var custom = customTypes.get(type.toString());
+        return new OptionalSchema(type, ParamType.VALUE, custom == null ?
+                ParamTypeDef.of(type.toString(), processingEnv.getTypeUtils().asElement(type), models) : null, null, false, custom);
+    }
+
+    private static String typeExpression(final TypeMirror type) {
+        if (!(type instanceof DeclaredType declared)) {
+            return type + ".class";
+        }
+        final var raw = rawName(declared) + ".class";
+        return declared.getTypeArguments().isEmpty() ? raw :
+                "new " + ParsedType.PARAMETERIZED_TYPE_IMPL + "(" + raw + ", " +
+                        declared.getTypeArguments().stream().map(JsonCodecGenerator::typeExpression).collect(joining(", ")) + ")";
+    }
+
+    // Schema projection only; generated codecs use the original declared type.
+    private record OptionalSchema(TypeMirror type, ParamType container, ParamTypeDef valueKind, OptionalSchema element,
+                                  boolean wrapped, JsonSchema custom) {
+        JsonSchema schema(final String doc) {
+            if (custom != null) {
+                final var fragment = new java.util.LinkedHashMap<>(custom.asMap());
+                if (doc != null) {
+                    fragment.put("description", doc);
+                }
+                if (wrapped && !fragment.isEmpty()) {
+                    return new JsonSchema(Map.of("anyOf", List.of(fragment, Map.of("type", "null"))));
+                }
+                return new JsonSchema(fragment);
+            }
+            return switch (container) {
+                // Untyped positions already accept null; a standalone nullable marker would convert to type: null.
+                case VALUE -> valueKind == ParamTypeDef.GENERIC_OBJECT ?
+                        new JsonSchema(null, null, null, null, null, null, null, null, null, null, doc, null) :
+                        valueSchema(valueKind, type, wrapped || !type.getKind().isPrimitive(), doc);
+                // Keep the ordinary container schema conventions: maps are nullable, arrays only when wrapped.
+                case LIST, SET -> new JsonSchema(null, null, "array", wrapped ? Boolean.TRUE : null,
+                        null, null, null, null, element.schema(null), null, doc, null);
+                case MAP -> new JsonSchema(null, null, "object", true, null, null, element.schema(null).asMap(), null, null, null, doc, null);
+                default -> throw new IllegalStateException("Unsupported Optional schema container: " + container);
+            };
+        }
+    }
+
     private record Param(String javaName, String jsonName, TypeMirror type,
-                         ParamTypes types, boolean others, boolean ignored, String doc, int order) {
+                         ParamTypes types, OptionalSchema optionalSchema, boolean others, boolean ignored, String doc, int order) {
         public JsonSchema schema() {
+            if (optionalSchema != null) {
+                return optionalSchema.schema(doc);
+            }
             return switch (types.paramType()) {
                 case VALUE -> valueSchema();
                 case MAP -> new JsonSchema(null, null, "object", true, null, null, valueSchema().asMap(), null, null, null, doc, null);
@@ -299,24 +401,28 @@ public class JsonCodecGenerator extends BaseGenerator implements Supplier<BaseGe
         }
 
         private JsonSchema valueSchema() {
-            final var testedType = ofNullable(types.argTypeIfNotValue()).orElse(type()).toString();
-            return switch (types.paramTypeDef()) {
-                case BOOLEAN -> new JsonSchema(null, null, "boolean", !"boolean".equals(testedType), null, null, null, null, null, null, doc, null);
-                case INTEGER -> new JsonSchema(null, null, "integer", !"int".equals(testedType), "int32", null, null, null, null, null, doc, null);
-                case LONG -> new JsonSchema(null, null, "integer", !"long".equals(testedType), "int64", null, null, null, null, null, doc, null);
-                case DOUBLE -> new JsonSchema(null, null, "number", !"double".equals(testedType), "double", null, null, null, null, null, doc, null);
+            final var testedType = ofNullable(types.argTypeIfNotValue()).orElse(type());
+            return JsonCodecGenerator.valueSchema(types.paramTypeDef(), testedType, !testedType.getKind().isPrimitive(), doc);
+        }
+    }
+
+    private static JsonSchema valueSchema(final ParamTypeDef valueKind, final TypeMirror type, final boolean nullable, final String doc) {
+        return switch (valueKind) {
+                case BOOLEAN -> new JsonSchema(null, null, "boolean", nullable, null, null, null, null, null, null, doc, null);
+                case INTEGER -> new JsonSchema(null, null, "integer", nullable, "int32", null, null, null, null, null, doc, null);
+                case LONG -> new JsonSchema(null, null, "integer", nullable, "int64", null, null, null, null, null, doc, null);
+                case DOUBLE -> new JsonSchema(null, null, "number", nullable, "double", null, null, null, null, null, doc, null);
                 case NUMBER -> new JsonSchema(null, null, "number", true, null, null, null, null, null, null, doc, null);
                 case BIG_DECIMAL, STRING -> new JsonSchema(null, null, "string", true, null, null, null, null, null, null, doc, null);
                 case ENUM -> new JsonSchema(null, null, "string", true, null, null, null, null, null, null, doc,
-                        type == null ? null : ParsedType.of(type).enumValues());
+                        ParsedType.of(type).enumValues());
                 case LOCAL_DATE -> new JsonSchema(null, null, "string", true, "date", null, null, null, null, null, doc, null);
                 case LOCAL_DATE_TIME -> new JsonSchema(null, null, "string", true, null, "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(\\.[0-9]*)?$", null, null, null, null, doc, null);
                 case OFFSET_DATE_TIME -> new JsonSchema(null, null, "string", true, null, "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(\\\\.[0-9]*)?([+-]?[0-9]{2}:[0-9]{2})?Z?$", null, null, null, null, doc, null);
                 case ZONED_DATE_TIME -> new JsonSchema(null, null, "string", true, null, "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(\\.[0-9]*)?([+-]?[0-9]{2}:[0-9]{2})?Z?(\\[.*\\])?$", null, null, null, null, doc, null);
-                case MODEL -> new JsonSchema("#/schemas/" + testedType, null, null, true, null, null, null, null, null, null, doc, null);
+                case MODEL -> new JsonSchema("#/schemas/" + type, null, null, true, null, null, null, null, null, null, doc, null);
                 case GENERIC_OBJECT -> new JsonSchema(null, null, "object", true, null, null, true, null, null, null, doc, null);
-            };
-        }
+        };
     }
 
     private record ParamTypes(ParamType paramType, ParamTypeDef paramTypeDef, TypeMirror argTypeIfNotValue) {}
