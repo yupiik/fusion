@@ -68,6 +68,8 @@ public final class MetadataJsonCodec<A> extends BaseJsonCodec<A> {
 
     private final char[][] keys;
     private final FieldMeta<A>[] readFields;
+    private final Object[] defaults;
+    private final int othersSlot;
     private final FieldMeta<A>[] writeFields;
     private final IntUnaryOperator keyLengths;
     private final Function<Object[], A> factory;
@@ -131,6 +133,7 @@ public final class MetadataJsonCodec<A> extends BaseJsonCodec<A> {
             }
         }
         readFields = (FieldMeta<A>[]) new FieldMeta<?>[ordered.size()];
+        defaults = new Object[ordered.size()];
         final var byId = new HashMap<Integer, FieldMeta<A>>();
         for (int i = 0; i < ordered.size(); i++) {
             final var property = ordered.get(i);
@@ -146,6 +149,7 @@ public final class MetadataJsonCodec<A> extends BaseJsonCodec<A> {
                 byId.put(property.id(), field);
             }
         }
+        othersSlot = initializeDefaults(readFields, defaults);
         writeFields = (FieldMeta<A>[]) new FieldMeta<?>[writeOrder.length];
         for (int i = 0; i < writeOrder.length; i++) {
             final var field = byId.remove(writeOrder[i]);
@@ -161,7 +165,7 @@ public final class MetadataJsonCodec<A> extends BaseJsonCodec<A> {
 
     @Override
     public A read(final DeserializationContext context) throws IOException {
-        return readObject(context, keys, keyLengths, readFields, factory, ignoredNames);
+        return readObject(context, keys, keyLengths, readFields, factory, ignoredNames, defaults, othersSlot);
     }
 
     @Override

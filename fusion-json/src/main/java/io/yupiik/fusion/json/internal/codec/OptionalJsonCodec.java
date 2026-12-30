@@ -17,8 +17,10 @@ package io.yupiik.fusion.json.internal.codec;
 
 import io.yupiik.fusion.json.JsonException;
 import io.yupiik.fusion.json.serialization.JsonCodec;
+import io.yupiik.fusion.json.serialization.JsonCodecFactory;
 
 import java.io.IOException;
+import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -29,41 +31,55 @@ import java.util.function.Function;
 import static io.yupiik.fusion.json.spi.Parser.Event.VALUE_NULL;
 
 /** An optional has the JSON shape of its payload, or a literal null when empty. */
-public final class OptionalJsonCodec<A, P> implements JsonCodec<A> {
+public class OptionalJsonCodec<A, P> implements JsonCodec<A> {
     private final Type type;
-    private final JsonCodec<P> delegate;
+    private final Class<P> payloadType;
+    private volatile JsonCodec<P> delegate;
     private final Function<P, A> wrap;
     private final Function<A, P> unwrap;
 
-    private OptionalJsonCodec(final Type type, final JsonCodec<P> delegate, final Function<P, A> wrap,
-                              final Function<A, P> unwrap) {
+    private OptionalJsonCodec(final Type type, final Class<P> payloadType, final JsonCodec<P> delegate,
+                              final Function<P, A> wrap, final Function<A, P> unwrap) {
         this.type = type;
+        this.payloadType = payloadType;
         this.delegate = delegate;
         this.wrap = wrap;
         this.unwrap = unwrap;
     }
 
-    public static <P> JsonCodec<Optional<P>> optional(final Type type, final JsonCodec<P> delegate) {
-        return new OptionalJsonCodec<>(type, delegate, Optional::ofNullable, value -> value.orElse(null));
+    public static final class Raw extends OptionalJsonCodec<Optional<Object>, Object> implements JsonCodecFactory {
+        public Raw() {
+            super(Optional.class, Object.class, null, Optional::ofNullable, value -> value.orElse(null));
+        }
+
+        @Override
+        public JsonCodec<?> create(final ParameterizedType type, final TypeCodecLookup lookup) {
+            final var arguments = type.getActualTypeArguments();
+            return arguments.length == 1 ? optional(type, lookup.lookup(arguments[0])) : null;
+        }
     }
 
-    @SuppressWarnings("unchecked")
-    public static JsonCodec<OptionalInt> optionalInt(final JsonCodec<?> delegate) {
-        return new OptionalJsonCodec<>(OptionalInt.class, (JsonCodec<Integer>) delegate,
+    private static <P> JsonCodec<Optional<P>> optional(final Type type, final JsonCodec<P> delegate) {
+        if (delegate == null) {
+            return null;
+        }
+        return new OptionalJsonCodec<>(type, null, delegate, Optional::ofNullable, value -> value.orElse(null));
+    }
+
+    public static JsonCodec<OptionalInt> optionalInt() {
+        return new OptionalJsonCodec<>(OptionalInt.class, Integer.class, null,
                 value -> value == null ? OptionalInt.empty() : OptionalInt.of(value),
                 value -> value.isPresent() ? value.getAsInt() : null);
     }
 
-    @SuppressWarnings("unchecked")
-    public static JsonCodec<OptionalLong> optionalLong(final JsonCodec<?> delegate) {
-        return new OptionalJsonCodec<>(OptionalLong.class, (JsonCodec<Long>) delegate,
+    public static JsonCodec<OptionalLong> optionalLong() {
+        return new OptionalJsonCodec<>(OptionalLong.class, Long.class, null,
                 value -> value == null ? OptionalLong.empty() : OptionalLong.of(value),
                 value -> value.isPresent() ? value.getAsLong() : null);
     }
 
-    @SuppressWarnings("unchecked")
-    public static JsonCodec<OptionalDouble> optionalDouble(final JsonCodec<?> delegate) {
-        return new OptionalJsonCodec<>(OptionalDouble.class, (JsonCodec<Double>) delegate,
+    public static JsonCodec<OptionalDouble> optionalDouble() {
+        return new OptionalJsonCodec<>(OptionalDouble.class, Double.class, null,
                 value -> value == null ? OptionalDouble.empty() : OptionalDouble.of(value),
                 value -> value.isPresent() ? value.getAsDouble() : null);
     }
@@ -85,7 +101,12 @@ public final class OptionalJsonCodec<A, P> implements JsonCodec<A> {
             return (A) context.nullValue(type);
         }
         parser.rewind(event);
-        return wrap.apply(delegate.read(context));
+        var codec = delegate;
+        if (codec == null) {
+            codec = context.codec(payloadType);
+            delegate = codec;
+        }
+        return wrap.apply(codec.read(context));
     }
 
     @Override
@@ -94,7 +115,12 @@ public final class OptionalJsonCodec<A, P> implements JsonCodec<A> {
         if (payload == null) {
             context.writer().write("null");
         } else {
-            delegate.write(payload, context);
+            var codec = delegate;
+            if (codec == null) {
+                codec = context.codec(payloadType);
+                delegate = codec;
+            }
+            codec.write(payload, context);
         }
     }
 }

@@ -52,9 +52,14 @@ public class JsonMapperBean implements FusionBean<JsonMapper> {
         final var conf = container.lookup(Configuration.class);
         dependents.add(conf);
         final var nullHandler = container.<Optional<JsonNullHandler>>lookup(NULL_HANDLER);
-        dependents.add(nullHandler);
+        final var handler = nullHandler.instance();
+        if (handler.isEmpty()) {
+            nullHandler.close();
+        } else {
+            dependents.add(nullHandler);
+        }
         return new JsonMapperImpl(new ArrayList<>(codecs.instance()), conf.instance(), null,
-                nullHandler.instance().orElse(JsonNullHandler.DEFAULT));
+                handler.orElse(JsonNullHandler.DEFAULT));
     }
 
     @Override

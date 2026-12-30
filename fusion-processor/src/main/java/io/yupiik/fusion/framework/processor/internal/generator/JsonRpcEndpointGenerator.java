@@ -57,6 +57,7 @@ public class JsonRpcEndpointGenerator extends BaseHttpEndpointGenerator implemen
 
     private final PartialOpenRPC openRPC;
     private final Map<String, GeneratedJsonSchema> allJsonSchemas;
+    private final Map<String, JsonSchema> customTypes;
     private final List<ParamMeta> jsonRpcParams = new ArrayList<>();
     private final StringBuilder conversions = new StringBuilder();
 
@@ -64,10 +65,12 @@ public class JsonRpcEndpointGenerator extends BaseHttpEndpointGenerator implemen
                                     final MetadataContributorRegistry metadataContributorRegistry,
                                     final boolean beanForJsonRpcEndpoints, final String packageName, final String className,
                                     final ExecutableElement method, final Predicate<String> knownJsonModels,
-                                    final PartialOpenRPC openRPC, final Map<String, GeneratedJsonSchema> allJsonSchemas) {
+                                    final PartialOpenRPC openRPC, final Map<String, GeneratedJsonSchema> allJsonSchemas,
+                                    final Map<String, JsonSchema> customTypes) {
         super(processingEnv, elements, metadataContributorRegistry, beanForJsonRpcEndpoints, packageName, className, method, knownJsonModels);
         this.openRPC = openRPC;
         this.allJsonSchemas = allJsonSchemas;
+        this.customTypes = customTypes;
     }
 
     @Override
@@ -267,6 +270,9 @@ public class JsonRpcEndpointGenerator extends BaseHttpEndpointGenerator implemen
                                     required != null && required ? false : null, null, null, null, null, null, null, null,
                                     type.enumValues());
                         }
+                        if (customTypes.containsKey(type.className())) {
+                            yield customTypes.get(type.className());
+                        }
                         final var schema = openRPC.schemas().computeIfAbsent(
                                 type.className(),
                                 k -> generateFullJsonSchema(type.className()));
@@ -300,6 +306,9 @@ public class JsonRpcEndpointGenerator extends BaseHttpEndpointGenerator implemen
                                     case "java.lang.String" ->
                                             new JsonSchema(null, null, "string", !(required != null && required), null, null, null, null, null);
                                     default -> {
+                                        if (customTypes.containsKey(type.args().get(0))) {
+                                            yield customTypes.get(type.args().get(0));
+                                        }
                                         final var schema = openRPC.schemas().computeIfAbsent(
                                                 type.args().get(0),
                                                 k -> generateFullJsonSchema(type.args().get(0)));
@@ -330,6 +339,9 @@ public class JsonRpcEndpointGenerator extends BaseHttpEndpointGenerator implemen
                                     case "java.lang.String" ->
                                             new JsonSchema(null, null, "string", true, null, null, null, null, null);
                                     default -> {
+                                        if (customTypes.containsKey(type.args().get(1))) {
+                                            yield customTypes.get(type.args().get(1));
+                                        }
                                         final var schema = openRPC.schemas().computeIfAbsent(
                                                 type.args().get(1),
                                                 k -> generateFullJsonSchema(type.args().get(1)));

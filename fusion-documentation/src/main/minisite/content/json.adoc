@@ -122,6 +122,32 @@ These null semantics do not depend on `rejectIncompatibleValues`; empty or white
 Primitive model fields, and supported primitive roots with the default null handler, instead use their Java defaults on explicit null: `boolean` becomes `false`, and numeric primitives become typed zero.
 This also resets an earlier value when duplicate members are permitted; wrappers such as `Boolean` and `Integer` still become null.
 
+=== Codecs for parameterized types
+
+A `JsonCodec` registered for a raw type such as `Box.class` can also implement `io.yupiik.fusion.json.serialization.JsonCodecFactory`.
+For `Box<String>`, the mapper first looks for an exact codec. If none exists, it calls `create(type, lookup)` on the raw codec if it implements the factory interface.
+Use `lookup.lookup(type.getActualTypeArguments()[0])` to resolve the payload codec, including for nested types such as `Box<List<String>>`.
+Return `null` for unsupported specializations. The mapper caches successful results by full type and shares them with configured child mappers.
+Raw reads and writes without a declared generic type still use the raw codec.
+
+=== External JSON types
+
+For an interface with private implementations, register a `JsonCodec<Value>` for `Value.class`.
+It can also implement `io.yupiik.fusion.json.spi.JsonCodecMatcher` with
+`public boolean supports(final Class<?> type) { return Value.class.isAssignableFrom(type); }`.
+The mapper discovers matchers once from registered codecs. When a dynamic write needs a codec and no exact codec exists,
+it caches the result by runtime class, including misses and conflicts, across configured child mappers.
+Two matching writers are an error. Matching does not enable reads of implementation classes or replace structural collection/map handling.
+
+For generated models, put a provider of `io.yupiik.fusion.framework.build.api.json.spi.JsonTypeContributor`
+on the annotation processor path and register it using `META-INF/services/io.yupiik.fusion.framework.build.api.json.spi.JsonTypeContributor`.
+Its `types()` method returns a `Map<String, String>` mapping fully qualified Java names to JSON Schema object strings.
+For example, `Map.of("com.example.Value", "{}")` allows any JSON value.
+Alternatively, pass `-Afusion.json.customTypes={"com.example.Value":{"type":"string"}}` as one compiler argument
+or `-Afusion.json.customTypes=path/to/types.json` with the same object in a UTF-8 file.
+Conflicting schemas for one name fail compilation. These declarations provide compile-time metadata only;
+register the runtime codec separately and use `JsonNullHandler` if explicit null requires a non-null representation.
+
 === Optional values
 
 `Optional<T>` uses the JSON representation of `T`, without a wrapper object. On reads, raw `Optional` uses `Object` as the payload type, so JSON numbers become `BigDecimal`. Use a parameterized type when reading a typed Optional root. The mapper must support the payload type even when the input is `null`.

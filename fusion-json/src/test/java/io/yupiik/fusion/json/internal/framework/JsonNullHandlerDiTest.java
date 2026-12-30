@@ -16,6 +16,7 @@
 package io.yupiik.fusion.json.internal.framework;
 
 import io.yupiik.fusion.framework.api.ConfiguringContainer;
+import io.yupiik.fusion.framework.api.Instance;
 import io.yupiik.fusion.framework.api.container.Types.ParameterizedTypeImpl;
 import io.yupiik.fusion.framework.api.container.bean.FunctionalBean;
 import io.yupiik.fusion.framework.api.scope.DefaultScoped;
@@ -54,6 +55,19 @@ class JsonNullHandlerDiTest {
             assertEquals(List.of("create:exact"), events, "neither the child nor a lookup handle owns destruction");
         }
         assertEquals(List.of("create:exact", "destroy:exact"), events);
+    }
+
+    @Test
+    void absentHandlerIsNotRetainedAsADependent() {
+        try (final var container = configuration().start()) {
+            final var dependents = new ArrayList<Instance<?>>();
+            try (final var mapper = new JsonMapperBean().create(container, dependents)) {
+                assertEquals(2, dependents.size(), "only codecs and configuration should be retained");
+                assertEquals(OptionalInt.empty(), mapper.fromString(OptionalInt.class, "null"));
+            } finally {
+                dependents.forEach(Instance::close);
+            }
+        }
     }
 
     @Test

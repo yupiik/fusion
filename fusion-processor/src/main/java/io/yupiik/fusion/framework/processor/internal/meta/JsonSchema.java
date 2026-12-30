@@ -33,7 +33,18 @@ public record JsonSchema(
         JsonSchema items,
         String title, String description,
         List<String> enumeration,
-        List<String> required) implements GenericObjectJsonSerializationLike {
+        List<String> required, Map<String, Object> fragment) implements GenericObjectJsonSerializationLike {
+    public JsonSchema(final String ref, final String id, final String type, final Boolean nullable,
+                      final String format, final String pattern, final Object additionalProperties,
+                      final Map<String, JsonSchema> properties, final JsonSchema items, final String title,
+                      final String description, final List<String> enumeration, final List<String> required) {
+        this(ref, id, type, nullable, format, pattern, additionalProperties, properties, items, title, description, enumeration, required, null);
+    }
+
+    public JsonSchema(final Map<String, Object> fragment) {
+        this(null, null, null, null, null, null, null, null, null, null, null, null, null, fragment);
+    }
+
     public JsonSchema(final String ref, final String id,
                       final String type, final Boolean nullable,
                       final String format, final String pattern,
@@ -56,6 +67,9 @@ public record JsonSchema(
 
     @Override
     public Map<String, Object> asMap() {
+        if (fragment != null) {
+            return fragment;
+        }
         return Stream.of(
                         id == null ? null : entry("$id", id),
                         ref == null ? null : entry("$ref", ref),

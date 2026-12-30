@@ -85,12 +85,13 @@ public class JsonCodecGenerator extends BaseGenerator implements Supplier<BaseGe
     private final Collection<String> models;
     private final Map<String, JsonSchema> jsonSchemas;
     private final boolean generateBean;
+    private final Map<String, JsonSchema> customTypes;
 
     public JsonCodecGenerator(final ProcessingEnvironment processingEnv, final Elements elements,
                               final MetadataContributorRegistry metadataContributorRegistry,
                               final String packageName, final String className, final TypeElement element,
                               final Collection<String> models, final Map<String, JsonSchema> jsonSchemasCollector,
-                              final boolean generateBean) {
+                              final boolean generateBean, final Map<String, JsonSchema> customTypes) {
         super(processingEnv, elements, metadataContributorRegistry);
         this.packageName = packageName;
         this.className = className;
@@ -98,6 +99,7 @@ public class JsonCodecGenerator extends BaseGenerator implements Supplier<BaseGe
         this.models = models;
         this.jsonSchemas = jsonSchemasCollector;
         this.generateBean = generateBean;
+        this.customTypes = customTypes;
     }
 
     @Override
@@ -108,7 +110,7 @@ public class JsonCodecGenerator extends BaseGenerator implements Supplier<BaseGe
                 .map(constructor -> constructor.getParameters().stream().map(it -> {
                     final var javaName = it.getSimpleName().toString();
                     final var type = it.asType();
-                    final var optionalSchema = containsOptional(type) ? optionalSchema(type) : null;
+                    final var optionalSchema = needsDeclaredType(type) ? optionalSchema(type) : null;
                     return new Param(javaName,
                             ofNullable(it.getAnnotation(JsonProperty.class)).map(JsonProperty::value)
                                     .filter(Predicate.not(String::isBlank)).orElse(javaName),
@@ -296,9 +298,10 @@ public class JsonCodecGenerator extends BaseGenerator implements Supplier<BaseGe
         return new ParamTypes(ParamType.VALUE, ParamTypeDef.of(typeString, processingEnv.getTypeUtils().asElement(raw), models), null);
     }
 
-    private static boolean containsOptional(final TypeMirror type) {
+    private boolean needsDeclaredType(final TypeMirror type) {
         return type instanceof DeclaredType declared &&
-                (optionalRawName(rawName(declared)) || declared.getTypeArguments().stream().anyMatch(JsonCodecGenerator::containsOptional));
+                (optionalRawName(rawName(declared)) || customTypes.containsKey(rawName(declared)) ||
+                        declared.getTypeArguments().stream().anyMatch(this::needsDeclaredType));
     }
 
     private static boolean optionalRawName(final String name) {
@@ -326,21 +329,22 @@ public class JsonCodecGenerator extends BaseGenerator implements Supplier<BaseGe
                 if (schema.wrapped()) {
                     throw new IllegalArgumentException("Nested Optional wrappers cannot be distinguished on the wire: " + type);
                 }
-                return new OptionalSchema(schema.type(), schema.container(), schema.valueKind(), schema.element(), true);
+                return new OptionalSchema(schema.type(), schema.container(), schema.valueKind(), schema.element(), true, schema.custom());
             }
             if (args.size() == 1 && (List.class.getName().equals(raw) || Set.class.getName().equals(raw) || Collection.class.getName().equals(raw))) {
                 return new OptionalSchema(type, Set.class.getName().equals(raw) ? ParamType.SET : ParamType.LIST,
-                        null, optionalSchema(args.get(0)), false);
+                    null, optionalSchema(args.get(0)), false, null);
             }
             if (args.size() == 2 && Map.class.getName().equals(raw) && String.class.getName().equals(args.get(0).toString())) {
-                return new OptionalSchema(type, ParamType.MAP, null, optionalSchema(args.get(1)), false);
+                return new OptionalSchema(type, ParamType.MAP, null, optionalSchema(args.get(1)), false, null);
             }
             if (!args.isEmpty()) {
                 throw new IllegalArgumentException("Unsupported Optional payload or container: " + type);
             }
         }
-        return new OptionalSchema(type, ParamType.VALUE,
-                ParamTypeDef.of(type.toString(), processingEnv.getTypeUtils().asElement(type), models), null, false);
+        final var custom = customTypes.get(type.toString());
+        return new OptionalSchema(type, ParamType.VALUE, custom == null ?
+                ParamTypeDef.of(type.toString(), processingEnv.getTypeUtils().asElement(type), models) : null, null, false, custom);
     }
 
     private static String typeExpression(final TypeMirror type) {
@@ -354,8 +358,19 @@ public class JsonCodecGenerator extends BaseGenerator implements Supplier<BaseGe
     }
 
     // Schema projection only; generated codecs use the original declared type.
-    private record OptionalSchema(TypeMirror type, ParamType container, ParamTypeDef valueKind, OptionalSchema element, boolean wrapped) {
+    private record OptionalSchema(TypeMirror type, ParamType container, ParamTypeDef valueKind, OptionalSchema element,
+                                  boolean wrapped, JsonSchema custom) {
         JsonSchema schema(final String doc) {
+            if (custom != null) {
+                final var fragment = new java.util.LinkedHashMap<>(custom.asMap());
+                if (doc != null) {
+                    fragment.put("description", doc);
+                }
+                if (wrapped && !fragment.isEmpty()) {
+                    return new JsonSchema(Map.of("anyOf", List.of(fragment, Map.of("type", "null"))));
+                }
+                return new JsonSchema(fragment);
+            }
             return switch (container) {
                 // Untyped positions already accept null; a standalone nullable marker would convert to type: null.
                 case VALUE -> valueKind == ParamTypeDef.GENERIC_OBJECT ?

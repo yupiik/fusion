@@ -648,20 +648,23 @@ public abstract class BaseJsonCodec<A> implements JsonCodec<A> {
     protected <A> A readObject(final DeserializationContext context, final char[][] keys, final IntUnaryOperator keyLengths,
                                final FieldMeta<A>[] fields, final Function<Object[], A> factory,
                                final Set<String> ignoredNames) throws IOException {
+        return readObject(context, keys, keyLengths, fields, factory, ignoredNames, null, -1);
+    }
+
+    protected <A> A readObject(final DeserializationContext context, final char[][] keys, final IntUnaryOperator keyLengths,
+                               final FieldMeta<A>[] fields, final Function<Object[], A> factory,
+                               final Set<String> ignoredNames, final Object[] defaults, int othersSlot) throws IOException {
         final var parser = context.parser();
         if (readNullOrStart(parser, Parser.Event.START_OBJECT)) {
             return null;
         }
 
-        final var slots = new Object[fields.length];
-        int othersSlot = -1;
-        for (int i = 0; i < fields.length; i++) {
-            if (fields[i].isOthers()) {
-                othersSlot = i;
-            } else if (fields[i].container() == ContainerKind.VALUE) {
-                final var slot = fields[i].slotIndex();
-                slots[slot] = defaultValue(fields[i]);
-            }
+        final Object[] slots;
+        if (defaults != null) {
+            slots = defaults.clone();
+        } else {
+            slots = new Object[fields.length];
+            othersSlot = initializeDefaults(fields, slots);
         }
         final var others = othersSlot >= 0 ? new LinkedHashMap<String, Object>() : null;
 
@@ -833,7 +836,21 @@ public abstract class BaseJsonCodec<A> implements JsonCodec<A> {
         }
     }
 
-    private Object defaultValue(final FieldMeta<?> field) {
+    // Only immutable missing-field defaults belong in the template.
+    protected static int initializeDefaults(final FieldMeta<?>[] fields, final Object[] slots) {
+        int othersIndex = -1;
+        for (int i = 0; i < fields.length; i++) {
+            final var field = fields[i];
+            if (field.isOthers()) {
+                othersIndex = i;
+            } else if (field.container() == ContainerKind.VALUE) {
+                slots[field.slotIndex()] = defaultValue(field);
+            }
+        }
+        return othersIndex;
+    }
+
+    private static Object defaultValue(final FieldMeta<?> field) {
         if (field.declaredType() != null) {
             return JsonNullHandler.DEFAULT.nullValue(field.declaredType());
         }
