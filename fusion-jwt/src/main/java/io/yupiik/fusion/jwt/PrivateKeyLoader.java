@@ -26,17 +26,14 @@ public class PrivateKeyLoader {
 
     /** Loads a PKCS#8 RSA, EC, EdDSA or ML-DSA key, a PKCS#1 RSA key or a SEC1 EC key. */
     public PrivateKey loadPrivateKey(final String pem, final String algorithm) {
-        if (MlDsa.supports(algorithm)) {
-            final var key = new PemReader().privateKey(pem);
-            MlDsa.checkKey(algorithm, key);
-            return key;
-        }
-        if (!"RSA".equals(algorithm) && !"EC".equals(algorithm) &&
-                !"EdDSA".equals(algorithm) && !"Ed25519".equals(algorithm) && !"Ed448".equals(algorithm)) {
-            throw new IllegalArgumentException("Unsupported key algorithm: " + algorithm);
-        }
-        final var key = new PemReader().privateKey(pem); // Ed25519 and Ed448 keys are EdDSA ones, Jws validates the curve
-        if (!(algorithm.startsWith("Ed") ? "EdDSA" : algorithm).equals(key.getAlgorithm())) {
+        final var family = switch (algorithm) {
+            case "RSA", "EC" -> algorithm;
+            case "EdDSA", "Ed25519", "Ed448" -> "EdDSA";
+            case "ML-DSA-44", "ML-DSA-65", "ML-DSA-87" -> "ML-DSA"; // JCA validates the parameter set
+            default -> throw new IllegalArgumentException("Unsupported key algorithm: " + algorithm);
+        };
+        final var key = new PemReader().privateKey(pem);
+        if (!family.equals(key.getAlgorithm())) {
             throw new IllegalStateException("Expected a " + algorithm + " key but got a " + key.getAlgorithm() + " one");
         }
         return key;
