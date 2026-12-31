@@ -15,10 +15,6 @@
  */
 package io.yupiik.fusion.jwt;
 
-import java.security.GeneralSecurityException;
-import java.security.Key;
-import java.security.KeyFactory;
-
 // JOSE parameter sets and RFC 9881 AlgorithmIdentifier OIDs.
 enum MlDsa {
     ML_DSA_44("ML-DSA-44", 1312, 2420, "608648016503040311"),
@@ -48,14 +44,5 @@ enum MlDsa {
 
     static boolean supports(final String algorithm) {
         return ML_DSA_44.algorithm.equals(algorithm) || ML_DSA_65.algorithm.equals(algorithm) || ML_DSA_87.algorithm.equals(algorithm);
-    }
-
-    static void checkKey(final String algorithm, final Key key) {
-        // JDK keys report only ML-DSA; the parameter-specific factory checks the actual set.
-        try {
-            KeyFactory.getInstance(algorithm).translateKey(key);
-        } catch (final GeneralSecurityException e) {
-            throw new IllegalArgumentException("A matching key and provider are required for " + algorithm, e);
-        }
     }
 }
