@@ -277,7 +277,7 @@ public class KubernetesClient extends HttpClient implements AutoCloseable {
                 keyManagers = null;
             }
 
-            final var context = SSLContext.getInstance("TLSv1.2");
+            final var context = SSLContext.getInstance("TLS");
             context.init(keyManagers, trustManagers, null);
             return context;
         } catch (final IOException e) {

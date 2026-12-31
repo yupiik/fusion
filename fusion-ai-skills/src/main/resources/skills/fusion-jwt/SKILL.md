@@ -54,6 +54,7 @@ Generated from the annotation processor metadata (`META-INF/fusion/configuration
 | `jwt.keys.$index.kid` | `JWT_KEYS_INDEX_KID` |  | - | no |
 | `jwt.keys.$index.kty` | `JWT_KEYS_INDEX_KTY` |  | - | no |
 | `jwt.keys.$index.n` | `JWT_KEYS_INDEX_N` |  | - | no |
+| `jwt.keys.$index.pub` | `JWT_KEYS_INDEX_PUB` |  | - | no |
 | `jwt.keys.$index.use` | `JWT_KEYS_INDEX_USE` |  | - | no |
 | `jwt.keys.$index.x` | `JWT_KEYS_INDEX_X` |  | - | no |
 | `jwt.keys.$index.x5c` | `JWT_KEYS_INDEX_X5C` |  | - | no |

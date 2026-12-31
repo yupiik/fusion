@@ -24,8 +24,13 @@ public class PrivateKeyLoader {
         return loadPrivateKey(pem, "RSA");
     }
 
-    /** Loads a PKCS#8 RSA, EC or EdDSA key, a PKCS#1 RSA key or a SEC1 EC key. */
+    /** Loads a PKCS#8 RSA, EC, EdDSA or ML-DSA key, a PKCS#1 RSA key or a SEC1 EC key. */
     public PrivateKey loadPrivateKey(final String pem, final String algorithm) {
+        if (MlDsa.supports(algorithm)) {
+            final var key = new PemReader().privateKey(pem);
+            MlDsa.checkKey(algorithm, key);
+            return key;
+        }
         if (!"RSA".equals(algorithm) && !"EC".equals(algorithm) &&
                 !"EdDSA".equals(algorithm) && !"Ed25519".equals(algorithm) && !"Ed448".equals(algorithm)) {
             throw new IllegalArgumentException("Unsupported key algorithm: " + algorithm);

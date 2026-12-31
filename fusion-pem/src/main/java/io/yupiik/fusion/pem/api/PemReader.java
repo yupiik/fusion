@@ -79,7 +79,7 @@ public class PemReader {
     }
 
     /**
-     * @param pem a PEM containing a RSA (PKCS#1, PKCS#8), EC (SEC1, PKCS#8) or EdDSA (PKCS#8) private key, or a bare base64 PKCS#8 key.
+     * @param pem a PEM containing a RSA (PKCS#1, PKCS#8), EC (SEC1, PKCS#8), EdDSA or ML-DSA (PKCS#8) private key, or a bare base64 PKCS#8 key.
      * @return the first private key.
      */
     public PrivateKey privateKey(final String pem) {
@@ -112,7 +112,7 @@ public class PemReader {
     }
 
     /**
-     * @param pem a PEM containing a RSA (PKCS#1, X.509), EC or EdDSA (X.509) public key, or a bare base64 X.509 SubjectPublicKeyInfo.
+     * @param pem a PEM containing a RSA (PKCS#1, X.509), EC, EdDSA or ML-DSA (X.509) public key, or a bare base64 X.509 SubjectPublicKeyInfo.
      * @return the first public key.
      */
     public PublicKey publicKey(final String pem) {

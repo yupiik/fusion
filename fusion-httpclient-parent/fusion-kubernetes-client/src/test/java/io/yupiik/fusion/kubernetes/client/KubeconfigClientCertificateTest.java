@@ -80,11 +80,22 @@ class KubeconfigClientCertificateTest {
     }
 
     private void assertClientCertificate(final Path work, final String trusted, final String certificate) throws Exception {
+        assertClientCertificate(work, trusted, certificate, "TLSv1.3");
+    }
+
+    @Test
+    void tls12Compatibility(@TempDir final Path work) throws Exception {
+        assertClientCertificate(work, load("/keys/chain-root.pem"),
+                load("/keys/chain-client.pem") + load("/keys/chain-intermediate.pem"), "TLSv1.2");
+    }
+
+    private void assertClientCertificate(final Path work, final String trusted, final String certificate, final String protocol) throws Exception {
         final var server = HttpsServer.create(new InetSocketAddress("localhost", 0), 0);
         server.setHttpsConfigurator(new HttpsConfigurator(serverContext(trusted)) {
             @Override
             public void configure(final HttpsParameters params) {
                 final var parameters = getSSLContext().getDefaultSSLParameters();
+                parameters.setProtocols(new String[]{protocol});
                 parameters.setNeedClientAuth(true);
                 params.setSSLParameters(parameters);
             }
@@ -124,6 +135,7 @@ class KubeconfigClientCertificateTest {
                         HttpRequest.newBuilder(URI.create("https://kubernetes.api/version")).build(),
                         HttpResponse.BodyHandlers.ofString());
                 assertEquals(200, response.statusCode());
+                assertEquals(protocol, response.sslSession().orElseThrow().getProtocol());
                 assertEquals("CN=system:admin,O=system:masters", response.body());
             }
         } finally {

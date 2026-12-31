@@ -7,6 +7,8 @@
 [abstract]
 This page details JWT.
 
+See xref:security.adoc[Security] for ML-DSA keys and post-quantum JWT migration.
+
 
 == Runtime Dependency
 
@@ -53,6 +55,7 @@ JWT signing and verification share the `io.yupiik.fusion.jwt.Jws` cryptographic 
 | `ES256` | EC P-256 (`secp256r1`) private/public key | 64-byte JOSE signature
 | `ES384` | EC P-384 (`secp384r1`) private/public key | 96-byte JOSE signature
 | `ES512` | EC P-521 (`secp521r1`) private/public key | 132-byte JOSE signature
+| `ML-DSA-44`, `ML-DSA-65`, `ML-DSA-87` | Matching ML-DSA parameter set | Pure ML-DSA, empty context (RFC 9964)
 | `EdDSA` | Ed25519 or Ed448 private/public key | EdDSA bytes for the key's curve
 | `Ed25519`, `Ed448` | Private/public key for the named curve | EdDSA bytes for the named curve
 |===
@@ -61,14 +64,15 @@ ECDSA signatures use the JOSE fixed-width `R || S` representation, with each uns
 They are not ASN.1 DER signatures: JCA interoperability must use an `inP1363Format` signature algorithm or explicitly convert between the two representations.
 In particular, `ES512` uses P-521, not a 512-bit EC curve.
 
-For `JwtSignerFactory.newJwtFactory`, configure `jwt-signer.key` with a PKCS8 private key in PEM (`PRIVATE KEY`) or bare base64 form for RSA, EC, and Ed keys.
+For `JwtSignerFactory.newJwtFactory`, configure `jwt-signer.key` with a PKCS8 private key in PEM (`PRIVATE KEY`) or bare base64 form for RSA, EC, Ed and ML-DSA keys.
 PKCS#1 RSA (`RSA PRIVATE KEY`) and SEC1 EC (`EC PRIVATE KEY`) PEM keys are supported too, see xref:pem.adoc[PEM].
 For HMAC, both `jwt-signer.key` and `jwt.key` are the raw secret string encoded as UTF-8, not base64-decoded key material.
 Whitespace is part of the HMAC secret.
 Use a cryptographically random secret with at least the digest's bit strength (32, 48, or 64 bytes), not a password or an asymmetric public key reused as a secret.
 Everyone who can verify an HMAC token can also sign one, so do not expose HMAC secrets through a public JWKS endpoint.
 
-For default asymmetric verification, `jwt.key` accepts a PEM `PUBLIC KEY` or bare base64 X509 SubjectPublicKeyInfo for RSA, EC, Ed25519, or Ed448.
+For default asymmetric verification, `jwt.key` accepts a PEM `PUBLIC KEY` or bare base64 X509 SubjectPublicKeyInfo for RSA, EC, Ed25519, Ed448 or ML-DSA.
+For ML-DSA use `kty=AKP`, the exact `alg` and `pub` (unpadded base64url raw public key).
 For JWKS verification, `jwt.keys` also supports `kty=OKP` with `crv=Ed25519` or `crv=Ed448` and `x` containing the base64url-encoded raw public key, without padding.
 An OKP `x` value is not the base64 encoding of the full X509 key.
 Set the key's `alg` to the intended algorithm and its `use` to `sig` (or leave `use` unset).
