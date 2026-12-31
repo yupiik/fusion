@@ -7,6 +7,8 @@
 [abstract]
 Use a SOCKS5 proxy with an HTTP client through a lazy, loopback-only HTTP proxy.
 
+See xref:security.adoc[Security] for TLS termination, hybrid key exchange and negotiation checks.
+
 == Dependency
 
 `fusion-socks5-bridge` is a standalone module under `fusion-httpclient-parent`.

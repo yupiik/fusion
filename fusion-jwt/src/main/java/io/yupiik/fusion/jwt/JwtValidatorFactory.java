@@ -65,7 +65,7 @@ public class JwtValidatorFactory {
         final var hasKeys = !configuration.keys().isEmpty();
         final var keyValidators = configuration.keys().stream()
                 .filter(it -> ("sig".equals(it.use()) || it.use() == null) &&
-                        ("RSA".equals(it.kty()) || "EC".equals(it.kty()) || "OKP".equals(it.kty())))
+                        ("RSA".equals(it.kty()) || "EC".equals(it.kty()) || "OKP".equals(it.kty()) || "AKP".equals(it.kty())))
                 .collect(toMap(JwtValidatorConfiguration.JwkKey::kid, k -> prepareValidator(k, decoder)));
         final Predicate<SigningStringAndSignature> defaultValidator;
         if (hasKeys) {
@@ -74,6 +74,8 @@ public class JwtValidatorFactory {
             final var key = new SecretKeySpec(configuration.key().getBytes(StandardCharsets.UTF_8),
                     "HmacSHA" + configuration.algo().substring(2));
             defaultValidator = verifier(configuration.algo(), key, decoder);
+        } else if (MlDsa.supports(configuration.algo())) {
+            defaultValidator = verifier(configuration.algo(), new PublicKeyLoader().loadPublicKey(configuration.key(), configuration.algo()), decoder);
         } else if (configuration.algo() != null && !configuration.algo().isBlank()) {
             defaultValidator = prepareValidator(new JwtValidatorConfiguration.JwkKey(
                     "", keyType(configuration.algo()), configuration.algo(), "sig",
@@ -98,13 +100,14 @@ public class JwtValidatorFactory {
         return switch (algorithm) {
             case "RS256", "RS384", "RS512", "PS256", "PS384", "PS512" -> "RSA";
             case "ES256", "ES384", "ES512" -> "EC";
+            case "ML-DSA-44", "ML-DSA-65", "ML-DSA-87" -> "AKP";
             case "EdDSA", "Ed25519", "Ed448" -> "OKP";
             default -> throw new IllegalArgumentException("Unsupported JWS algorithm: " + algorithm);
         };
     }
 
     protected Predicate<SigningStringAndSignature> prepareValidator(final JwtValidatorConfiguration.JwkKey jwkKey, final Base64.Decoder decoder) {
-        if (!keyType(jwkKey.alg()).equals(jwkKey.kty())) {
+        if (jwkKey.alg() == null || !keyType(jwkKey.alg()).equals(jwkKey.kty())) {
             throw new IllegalArgumentException("Incompatible JWT key type and algorithm");
         }
         return verifier(jwkKey.alg(), loadKey(jwkKey), decoder);
@@ -121,6 +124,9 @@ public class JwtValidatorFactory {
     }
 
     protected PublicKey loadKey(final JwtValidatorConfiguration.JwkKey jwkKey) {
+        if ("AKP".equals(jwkKey.kty())) {
+            return new MlDsaJwk().publicKey(jwkKey);
+        }
         if (jwkKey.x5c() != null && !jwkKey.x5c().isEmpty()) { // shortcut for default PEM/base64 X.509 key
             return new PublicKeyLoader().loadPublicKey(jwkKey.x5c().get(0), jwkKey.kty());
         }

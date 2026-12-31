@@ -88,6 +88,7 @@ public class Jws {
             case "ES512" -> 132;
             case "Ed25519" -> 64;
             case "Ed448" -> 114;
+            case "ML-DSA-44", "ML-DSA-65", "ML-DSA-87" -> MlDsa.of(algorithm).signatureSize;
             case "EdDSA" -> "Ed25519".equals(((EdECKey) key).getParams().getName()) ? 64 : 114;
             default -> -1;
         };
@@ -157,6 +158,12 @@ public class Jws {
                     throw new IllegalArgumentException(algorithm + " requires a " + curve + " key");
                 }
                 yield "SHA" + algorithm.substring(2) + "withECDSAinP1363Format";
+            }
+            case "ML-DSA-44", "ML-DSA-65", "ML-DSA-87" -> {
+                if (!(key instanceof PrivateKey || key instanceof PublicKey)) {
+                    throw new IllegalArgumentException(algorithm + " requires an asymmetric key");
+                }
+                yield algorithm; // Parameter-specific initSign/initVerify checks the key (pure ML-DSA, empty context).
             }
             case "EdDSA", "Ed25519", "Ed448" -> {
                 if (!(key instanceof EdECKey ed) ||

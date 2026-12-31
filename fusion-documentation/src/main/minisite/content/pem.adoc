@@ -1,11 +1,13 @@
 = PEM
 :minisite-nav-prev-link: jwt.html
 :minisite-nav-prev-label: JWT
-:minisite-nav-next-link: http.html
-:minisite-nav-next-label: HTTP and APIs
+:minisite-nav-next-link: security.html
+:minisite-nav-next-label: Security
 
 [abstract]
 Read private keys, public keys and X.509 certificates from PEM contents, only using the JDK.
+
+See xref:security.adoc[Security] for ML-DSA keys and post-quantum JWT migration.
 
 == Dependency
 
@@ -43,11 +45,11 @@ Check `getAlgorithm()` if you expect a particular one.
 [opts="header",cols="a,a"]
 |===
 | PEM label | Content
-| `PRIVATE KEY` | PKCS#8 RSA, EC, Ed25519 or Ed448 key, also supported as bare base64.
+| `PRIVATE KEY` | PKCS#8 RSA, EC, Ed25519, Ed448 or ML-DSA key, also supported as bare base64.
 | `ENCRYPTED PRIVATE KEY` | Same as `PRIVATE KEY`, encrypted with PBES2 and PBKDF2 (`openssl pkcs8 -topk8` default).
 | `RSA PRIVATE KEY` | PKCS#1 RSA key.
 | `EC PRIVATE KEY` | SEC1 EC key, it must reference a named curve.
-| `PUBLIC KEY` | X.509 RSA, EC, Ed25519 or Ed448 key, also supported as bare base64.
+| `PUBLIC KEY` | X.509 RSA, EC, Ed25519, Ed448 or ML-DSA key, also supported as bare base64.
 | `RSA PUBLIC KEY` | PKCS#1 RSA key.
 | `CERTIFICATE`, `X509 CERTIFICATE` | X.509 certificate.
 |===

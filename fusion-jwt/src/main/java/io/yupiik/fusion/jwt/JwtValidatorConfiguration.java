@@ -69,6 +69,13 @@ public record JwtValidatorConfiguration(
                          // EC
                          String crv,
                          String x,
-                         String y) {
+                         String y,
+                         // AKP (public only)
+                         String pub) {
+        public JwkKey(final String kid, final String kty, final String alg, final String use,
+                      final String n, final String e, final List<String> x5c,
+                      final String crv, final String x, final String y) {
+            this(kid, kty, alg, use, n, e, x5c, crv, x, y, null);
+        }
     }
 }

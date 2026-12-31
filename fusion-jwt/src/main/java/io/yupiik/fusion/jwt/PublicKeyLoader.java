@@ -21,6 +21,11 @@ import java.security.PublicKey;
 
 public class PublicKeyLoader {
     public PublicKey loadPublicKey(final String pem, final String rawAlgo) {
+        if (MlDsa.supports(rawAlgo)) {
+            final var key = new PemReader().publicKey(pem);
+            MlDsa.checkKey(rawAlgo, key);
+            return key;
+        }
         final var algorithm = switch (rawAlgo) {
             case "RSA", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512" -> "RSA";
             case "EC", "ES256", "ES384", "ES512" -> "EC";

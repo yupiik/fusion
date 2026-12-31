@@ -1,0 +1,92 @@
+= Security
+:minisite-nav-prev-link: pem.html
+:minisite-nav-prev-label: PEM
+:minisite-nav-next-link: http.html
+:minisite-nav-next-label: HTTP and APIs
+
+[abstract]
+Post-quantum signatures protect the authenticity of a token. Hybrid TLS key exchange protects traffic against capture now and decryption later. Deploy and verify them independently.
+
+== Sign and validate a JWT
+
+Fusion keeps its Java 17 baseline. Use a provider with ML-DSA `KeyPairGenerator`, `KeyFactory` and `Signature` support (built into OpenJDK since JDK 24, including JDK 25). The algorithm names identify distinct parameter sets. RFC 9964 uses pure ML-DSA with an empty context, not a pre-hash variant.
+
+For a local test, use `io.yupiik.fusion.jwt` and generate a disposable key pair:
+
+[source,java]
+----
+import io.yupiik.fusion.jwt.*;
+import java.security.KeyPairGenerator;
+import java.util.*;
+
+final var alg = "ML-DSA-65";
+final var pair = KeyPairGenerator.getInstance(alg).generateKeyPair();
+final var keys = new MlDsaJwk();
+final var jwk = keys.fromPublicKey("next", alg, pair.getPublic());
+final var issuer = "https://issuer.example";
+final var signer = new JwtSignerFactory(Optional.empty(), Optional.empty()).newJwtFactory(
+    new JwtSignerConfiguration(Base64.getEncoder().encodeToString(pair.getPrivate().getEncoded()),
+        alg, issuer, "next", true, 60000, true, true));
+final var validator = new JwtValidatorFactory(Optional.empty(), Optional.empty()).newValidator(
+    new JwtValidatorConfiguration(null, null, issuer, 0, true, true, true, true, List.of(jwk)));
+final var jwt = validator.apply(signer.apply(Map.of("sub", "alice")));
+----
+
+In production, load stable keys from a protected source. Supply an RFC 9881 PKCS#8 `PRIVATE KEY` to the signer and an X.509 SubjectPublicKeyInfo `PUBLIC KEY` to a single-key validator with the same algorithm. Both also accept bare base64 DER. To sign arbitrary JWS input, use the exact bytes of the encoded header, dot and encoded payload:
+
+[source,java]
+----
+final var reader = new io.yupiik.fusion.pem.api.PemReader();
+final var jws = new Jws();
+final var signature = jws.sign(alg, reader.privateKey(privatePem), signingInput);
+final var valid = jws.verify(alg, reader.publicKey(publicPem), signingInput, signature);
+----
+
+For a public JWKS, publish `kty=AKP`, the exact `alg`, and `pub` (raw public bytes, unpadded base64url, not PEM or SPKI). Set a unique `kid` for Fusion key selection. `keys.thumbprint(jwk)` computes the SHA-256 thumbprint over `alg`, `kty` and `pub` only. `keys.publicKey(jwk)` imports the public key. If importing a private JWK, pass its `priv` separately to `keys.privateKey(jwk, priv)`; it must encode a matching 32-byte seed, not an expanded key. Never publish or log it.
+
+[opts=headers]
+|===
+| Algorithm | Raw public bytes | Signature bytes | Compact signature characters
+| ML-DSA-44 | 1312 | 2420 | 3227
+| ML-DSA-65 | 1952 | 3309 | 4412
+| ML-DSA-87 | 2592 | 4627 | 6170
+|===
+
+Add the encoded header and claims, two dots and any Bearer prefix before checking cookie, proxy and server limits. Test real requests end to end. Publish the new public key alongside the old one first, pin each algorithm and key ID in trusted configuration, then switch issuance. Keep both validators until old tokens expire including clock skew. To roll back, resume signing with the old key and continue accepting outstanding new tokens. See xref:jwt.adoc[JWT] and xref:pem.adoc[PEM].
+
+== Find the TLS endpoints
+
+The xref:http-client.adoc[HTTP client] uses its JDK client and TLS settings. The xref:kubernetes-client.adoc[Kubernetes client] and xref:kubernetes-operator.adoc[operator] can negotiate TLS 1.3 even with a custom CA and client certificate. TLS 1.2 remains possible where policy permits. Keep hostname, trust and mTLS checks enabled. A xref:socks5-bridge.adoc[SOCKS5 tunnel] forwards traffic; it does not select a TLS group.
+
+For the xref:http-server.adoc[HTTP server], the JRE adapter serves plain HTTP. Configure HTTPS at an ingress or reverse proxy, or on a Tomcat HTTPS connector. Check each TLS leg separately: a proxy terminating TLS must support the group itself, and an upstream connection needs its own protection. JSSE options do not configure native TLS stacks. Hybrid key exchange does not change the certificate signature algorithm.
+
+== Check the actual runtime
+
+OpenJDK 27 introduces hybrid TLS key exchange in SunJSSE (JEP 527). A JDK 25 runtime supporting ML-DSA signatures need not support hybrid TLS. Check the vendor, version and security policy of the deployed image, not just the build machine.
+
+[source,shell]
+----
+java -XshowSettings:security:tls -version
+docker run --rm --entrypoint java "$IMAGE" -XshowSettings:security:tls -version
+kubectl exec "$POD" -c "$CONTAINER" -- java -XshowSettings:security:tls -version
+----
+
+Look for `X25519MLKEM768` under enabled named groups. Older releases may not print groups. On a recent JDK, inspect the default context in JShell:
+
+[source,java]
+----
+System.out.println(java.util.Arrays.toString(javax.net.ssl.SSLContext.getDefault().getDefaultSSLParameters().getNamedGroups()));
+----
+
+A null list can mean provider defaults. These commands start a new JVM; check the running application's flags and any per-connection overrides too. Prefer defaults when the desired group is already enabled. For a one-off capability check:
+
+[source,shell]
+----
+java -Djdk.tls.namedGroups=X25519MLKEM768 -XshowSettings:security:tls -version
+----
+
+`jdk.tls.namedGroups` replaces the default list, it does not append. A hybrid-only list may break connections to older peers and is not by itself a TLS version policy. For a controlled deployment requiring an explicit preference with classical fallback, test `java -Djdk.tls.namedGroups=X25519MLKEM768,x25519,secp256r1 -jar app.jar` on a supporting JVM. Only if the launcher cannot take JVM flags, merge the option into existing `JAVA_TOOL_OPTIONS` for that workload; it affects every JVM inheriting the environment. Fusion sets neither option.
+
+== Verify the negotiated group
+
+In a test environment, start the actual client with `-Djavax.net.debug=ssl:handshake` and make a fresh connection to the target. Protect the logs and disable tracing after diagnosis. Inspect the final TLS 1.3 `ServerHello` key share for `X25519MLKEM768`. A `ClientHello` offer, a cipher suite or TLS 1.3 alone is not proof. For non-Java terminators use their negotiated-group diagnostics. Check both compatible and legacy peers. If hybrid is mandatory, enforce TLS 1.3 and approved groups at the terminators and verify that incompatible peers fail. Otherwise monitor classical fallback. To undo an override, remove it, restart the workload and recheck negotiation.

@@ -56,6 +56,7 @@ public class JwtSignerFactory {
                 new PrivateKeyLoader().loadPrivateKey(configuration.key(), switch (algorithm) {
                     case "ES256", "ES384", "ES512" -> "EC";
                     case "EdDSA", "Ed25519", "Ed448" -> "EdDSA";
+                    case "ML-DSA-44", "ML-DSA-65", "ML-DSA-87" -> algorithm;
                     default -> "RSA";
                 });
         final var signer = newSigner(algorithm, key);
@@ -121,6 +122,7 @@ public class JwtSignerFactory {
     private String normalizeAlgorithm(final String algorithm) {
         final var normalized = algorithm.toUpperCase(ROOT);
         return switch (normalized) {
+            case "ML-DSA-44", "ML-DSA-65", "ML-DSA-87" -> normalized;
             case "EDDSA" -> "EdDSA";
             case "ED25519" -> "Ed25519";
             case "ED448" -> "Ed448";

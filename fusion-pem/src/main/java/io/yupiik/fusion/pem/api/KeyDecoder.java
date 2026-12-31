@@ -138,6 +138,10 @@ public class KeyDecoder {
         return switch (oid) {
             case "2a864886f70d010101" -> "RSA";
             case "2a8648ce3d0201" -> "EC";
+            // RFC 9881, id-ml-dsa-44/65/87
+            case "608648016503040311" -> "ML-DSA-44";
+            case "608648016503040312" -> "ML-DSA-65";
+            case "608648016503040313" -> "ML-DSA-87";
             case "2b6570", "2b6571" -> "EdDSA"; // Ed25519 (1.3.101.112), Ed448 (1.3.101.113)
             default -> throw new IllegalArgumentException("Unsupported key algorithm, OID (hexadecimal)=" + oid);
         };

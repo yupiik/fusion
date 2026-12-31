@@ -49,6 +49,47 @@ class JwtCryptoTest {
     private final String secret = " test-\u00e9-raw-secret ".repeat(4);
 
     @ParameterizedTest
+    @CsvSource({"ML-DSA-44,2420", "ML-DSA-65,3309", "ML-DSA-87,4627"})
+    void mlDsa(final String algorithm, final int size) throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Runtime.version().feature() >= 24);
+        configuredKeyRoundTripsAndPinnedAlgorithm(algorithm, algorithm);
+        final var akp = new MlDsaJwk();
+        final var jws = new Jws();
+        final var pair = KeyPairGenerator.getInstance(algorithm).generateKeyPair();
+        final var jwk = akp.fromPublicKey("known", algorithm, pair.getPublic());
+        assertEquals(pair.getPublic(), akp.publicKey(jwk));
+        final var validator = validators.newValidator(new JwtValidatorConfiguration(
+                null, null, "https://issuer.test", 0, true, true, true, true, List.of(jwk)));
+        final var header = "{\"alg\":\"" + algorithm + "\",\"kid\":\"known\",\"typ\":\"JWT\"}";
+        assertEquals("alice", validator.apply(token(header, algorithm, pair.getPrivate())).claim("sub", String.class).orElseThrow());
+        assertThrows(IllegalArgumentException.class, () -> akp.privateKey(jwk, url.encodeToString(new byte[32])));
+        assertThrows(IllegalArgumentException.class, () -> akp.privateKey(jwk, "AA"));
+        final var other = "ML-DSA-44".equals(algorithm) ? "ML-DSA-65" : "ML-DSA-44";
+        assertThrows(IllegalArgumentException.class, () -> jws.sign(other, pair.getPrivate(), new byte[0]));
+        assertThrows(IllegalArgumentException.class, () -> jws.verify(algorithm,
+                KeyPairGenerator.getInstance(other).generateKeyPair().getPublic(), new byte[0], new byte[size]));
+        assertThrows(IllegalArgumentException.class, () -> akp.publicKey(new JwtValidatorConfiguration.JwkKey(
+                "known", "AKP", algorithm, "sig", null, null, null, null, null, null)));
+
+        // RFC 9964 JOSE examples: raw pub and compact JWS, with line wrapping removed.
+        try (final var stream = getClass().getResourceAsStream("/" + algorithm + ".txt")) {
+            final var lines = new String(stream.readAllBytes(), UTF_8).lines().toList();
+            final var example = new JwtValidatorConfiguration.JwkKey(null, "AKP", algorithm, null,
+                    null, null, null, null, null, null, lines.get(0));
+            final var parts = lines.get(1).split("\\.");
+            assertTrue(new String(Base64.getUrlDecoder().decode(parts[0]), UTF_8).contains(akp.thumbprint(example)));
+            final var input = (parts[0] + '.' + parts[1]).getBytes(UTF_8);
+            final var signature = Base64.getUrlDecoder().decode(parts[2]);
+            assertEquals(size, signature.length);
+            final var key = akp.publicKey(example);
+            assertTrue(jws.verify(algorithm, key, input, signature));
+            final var imported = akp.privateKey(example, url.encodeToString(new byte[32]));
+            assertTrue(jws.verify(algorithm, key, input, jws.sign(algorithm, imported, input)));
+            org.junit.jupiter.api.Assertions.assertFalse(jws.verify(algorithm, key, input, new byte[size - 1]));
+        }
+    }
+
+    @ParameterizedTest
     @CsvSource({"HS256,HmacSHA256", "HS384,HmacSHA384", "HS512,HmacSHA512",
             "RS256,RSA", "RS384,RSA", "RS512,RSA", "PS256,RSA", "PS384,RSA", "PS512,RSA",
             "ES256,secp256r1", "ES384,secp384r1", "ES512,secp521r1",
