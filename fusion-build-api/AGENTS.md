@@ -19,6 +19,7 @@ translates the annotations into generated code.
 - `event`: `@OnEvent`
 - `http`: `@HttpJavaMatcher`, `@HttpMatcher`
 - `json`: `@JsonIgnore`, `@JsonModel`, `@JsonOthers`, `@JsonProperty`
+- `json.spi`: `JsonTypeContributor`
 - `jsonrpc`: `@JsonRpc`, `@JsonRpcError`, `@JsonRpcParam`
 - `kubernetes.crd`: `@CustomResourceDefinition`
 - `lifecycle`: `@Destroy`, `@Init`
